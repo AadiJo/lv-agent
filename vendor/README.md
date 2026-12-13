@@ -25,6 +25,7 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
 14. A loop with "Continue if True" also looks like one: its terminal had the picture of "Stop if True".
 15. `vi2aixml.py` reads a comment tied to an object as a `FreeLabel` with `about="uid"`, so an edit keeps it.
 16. An edited VI keeps the old place, size and scroll position of the diagram window.
+17. An array constant still shows as many elements after an edit.
 
 `pywin32/` is from the PyPI wheel of pywin32 312 for Python 3.14, cut down to what `lv` loads: `pythoncom`, `pywintypes`,
 `win32com.client` and `win32com.server`, and the Python files of `win32/lib`.

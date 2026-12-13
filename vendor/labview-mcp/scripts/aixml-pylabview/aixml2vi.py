@@ -5036,6 +5036,7 @@ class Composer:
     # own pane ORIGIN the constant was an empty frame: the origin is where the pane's view sits, and
     # NI's own file drew empty too with the donor's origin written in (A/B). set_anchors writes it.
     CLUSTER_ORIGIN = "_cluster_origin"
+    OWN_PAIR = "_own_pair"     # lv-agent patch 17: how far an old array constant's pair was from its centre (lvkeep.own)
 
     # ---- the constant tidy ------------------------------------------------------------------
     # What lvbd_tidy_constants.vi made LabVIEW do to every diagram constant after the compose, now
@@ -15865,6 +15866,7 @@ class Composer:
             for arr in [e for e in heap.iter() if e.get(ANCHOR_K) is not None]:
                 arr.attrib.pop(ANCHOR_K)
                 shown = int(arr.attrib.pop(SHOWN_K, "1"))
+                own = arr.attrib.pop(self.OWN_PAIR, None)
                 if heap is self.fp:
                     continue
                 t, l, b, r = lvheap.parse_bounds(arr.findtext("bounds"))
@@ -15883,67 +15885,78 @@ class Composer:
                 # same pair: oRC at the centre, nRC (shown - 1) px right of it.
                 if shown > 1:
                     k = (k[0] - (shown - 1), k[1])
-                frame, e = None, arr
-                while e in parent:
-                    e = parent[e]
-                    cls = e.get("class") or ""
-                    if cls == "stdClust":
-                        # a field's place in its cluster: own minus the pane's docBounds plus the
-                        # pane's own top-left - NI's array field (-243, -253) under docBounds
-                        # (-243, -231) and a pane at (3, 25) carries nRC (-28, -14), k (25, 11)
-                        # exactly as at the top level (2026-10-12)
-                        doc = e.find("paneHierarchy/docBounds")
-                        if doc is None:
-                            break
-                        dt, dl = lvheap.parse_bounds(doc.text)[:2]
-                        pt, pl = lvheap.parse_bounds(e.findtext("paneHierarchy/bounds") or "(0, 0, 0, 0)")[:2]
-                        frame = (t - dt + pt, l - dl + pl)
-                        break
-                    if cls in COLLECTION_CLASSES and heap is self.bd:
-                        # THE KEY/VALUE ARRAY OF A MAP CONSTANT: anchored at its ABSOLUTE place,
-                        # the map object's top-left plus its own, plus every structure around -
-                        # with k one pixel above the centre. NI's "empty map" (Map Collection -
-                        # Comparing Test Results.vi): map at (342, 708), array at (38, 4), 87 x 44,
-                        # nRC (-755, -401) = -(712 + 43, 380 + 21). Without a pair LabVIEW drew
-                        # the constant as a large greyed grid over the diagram (issue #140 demo,
-                        # 2026-11-19)
-                        mframe = self._map_frame(e, parent, heap)
-                        if mframe is None:
-                            break
-                        frame = (mframe[0] + t, mframe[1] + l)
-                        # nRC one pixel ABOVE the centre, oRC AT it: NI's pair is (-755, -401)
-                        # and (-755, -402). Both at nRC's value drew the key/value rows one row
-                        # too high, over the "Size" header - the one difference left between
-                        # NI's constant and ours placed at its spot (2026-11-19)
-                        # A SET's pair is both AT the centre: NI's set constant at (249, 414),
-                        # array at (21, 3), 21 x 40, carries (-427, -290) twice = -(417 + 10,
-                        # 270 + 20)
-                        if cls == "Class0186":
-                            k = (k[0], max(0, k[1] - 1))
-                        break
-                    if cls == "typeDef":    # lv-agent patch 12: a typedef's holder is a box around the object
-                        ht, hl = lvheap.parse_bounds(e.findtext("bounds"))[:2]
-                        t, l = t + ht, l + hl
-                        continue
-                    if e.tag == "ddo" or cls in ("stdMeasureData", "indArr"):
-                        break               # inside another data object: no measured frame
-                    if cls == "bDConstDCO":
-                        at, al = t, l
-                        while e in parent:
-                            e = parent[e]
-                            if e.find("diagramList") is not None and e.find("bounds") is not None:
-                                st, sl = lvheap.parse_bounds(e.findtext("bounds"))[:2]
-                                at, al = at + st, al + sl
-                        frame = (at, al)
-                        break
+                frame, mapped = self.array_frame(arr, parent, heap)
+                k = (k[0], max(0, k[1] - mapped))
                 if frame is None:
                     continue
                 pos = arr.find("FpgaImplementation")
                 at = list(arr).index(pos) if pos is not None else len(arr)
+                if own:                         # lv-agent patch 17: the elements it showed, and from where
+                    n = [int(x) for x in own.split(",")]
+                    k, k_old = (k_old[0] - n[0], k_old[1] - n[1]), (k_old[0] - n[2], k_old[1] - n[3])
                 for i, (tag, kk) in enumerate((("nRC", k), ("oRC", k_old))):
                     c = ET.Element(tag)
                     c.text = "(%d, %d)" % (-(frame[1] + kk[0]), -(frame[0] + kk[1]))
                     arr.insert(at + i, c)
+
+    def array_frame(self, arr, parent, heap):
+        """Where an array constant is in the frame its nRC/oRC count in, as ((top, left) or None, 1 for a map's array).
+        (Its own function for lv-agent patch 17.)"""
+        t, l = lvheap.parse_bounds(arr.findtext("bounds"))[:2]
+        frame, mapped, e = None, 0, arr
+        while e in parent:
+            e = parent[e]
+            cls = e.get("class") or ""
+            if cls == "stdClust":
+                # a field's place in its cluster: own minus the pane's docBounds plus the
+                # pane's own top-left - NI's array field (-243, -253) under docBounds
+                # (-243, -231) and a pane at (3, 25) carries nRC (-28, -14), k (25, 11)
+                # exactly as at the top level (2026-10-12)
+                doc = e.find("paneHierarchy/docBounds")
+                if doc is None:
+                    break
+                dt, dl = lvheap.parse_bounds(doc.text)[:2]
+                pt, pl = lvheap.parse_bounds(e.findtext("paneHierarchy/bounds") or "(0, 0, 0, 0)")[:2]
+                frame = (t - dt + pt, l - dl + pl)
+                break
+            if cls in COLLECTION_CLASSES and heap is self.bd:
+                # THE KEY/VALUE ARRAY OF A MAP CONSTANT: anchored at its ABSOLUTE place,
+                # the map object's top-left plus its own, plus every structure around -
+                # with k one pixel above the centre. NI's "empty map" (Map Collection -
+                # Comparing Test Results.vi): map at (342, 708), array at (38, 4), 87 x 44,
+                # nRC (-755, -401) = -(712 + 43, 380 + 21). Without a pair LabVIEW drew
+                # the constant as a large greyed grid over the diagram (issue #140 demo,
+                # 2026-11-19)
+                mframe = self._map_frame(e, parent, heap)
+                if mframe is None:
+                    break
+                frame = (mframe[0] + t, mframe[1] + l)
+                # nRC one pixel ABOVE the centre, oRC AT it: NI's pair is (-755, -401)
+                # and (-755, -402). Both at nRC's value drew the key/value rows one row
+                # too high, over the "Size" header - the one difference left between
+                # NI's constant and ours placed at its spot (2026-11-19)
+                # A SET's pair is both AT the centre: NI's set constant at (249, 414),
+                # array at (21, 3), 21 x 40, carries (-427, -290) twice = -(417 + 10,
+                # 270 + 20)
+                if cls == "Class0186":
+                    mapped = 1
+                break
+            if cls == "typeDef":    # lv-agent patch 12: a typedef's holder is a box around the object
+                ht, hl = lvheap.parse_bounds(e.findtext("bounds"))[:2]
+                t, l = t + ht, l + hl
+                continue
+            if e.tag == "ddo" or cls in ("stdMeasureData", "indArr"):
+                break               # inside another data object: no measured frame
+            if cls == "bDConstDCO":
+                at, al = t, l
+                while e in parent:
+                    e = parent[e]
+                    if e.find("diagramList") is not None and e.find("bounds") is not None:
+                        st, sl = lvheap.parse_bounds(e.findtext("bounds"))[:2]
+                        at, al = at + st, al + sl
+                frame = (at, al)
+                break
+        return frame, mapped
 
     @staticmethod
     def cluster_frame(clus, parent):

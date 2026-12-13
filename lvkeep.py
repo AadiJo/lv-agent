@@ -283,6 +283,12 @@ class Keep:
             was = self.heap.full.get(e.get("uid")) if e.get("class") == "stdClust" else None
             if was is not None and was.get("class") == "stdClust" and (at := c.cluster_frame(was, self.up)):
                 e.set(c.CLUSTER_ORIGIN, "%d,%d" % at)
+            was = self.heap.full.get(e.get("uid")) if e.get("class") == "indArr" else None
+            pair = [was.findtext(k) for k in ("nRC", "oRC")] if was is not None and was.get("class") == "indArr" else [None]
+            if all(pair) and (at := c.array_frame(was, self.up, None)[0]):   # and so do the elements an array shows
+                (t, l), (h, w) = at, lvheap.size_of(was)
+                pair = [int(n) for p in pair for n in p.strip("() ").split(",")]
+                e.set(c.OWN_PAIR, ",".join(str(n + o) for n, o in zip(pair, (l + w // 2, t + h // 2) * 2)))
         return c.instantiate("", part=(heap, part[1], ""))[0]
 
     def old_rect(self, uid):
@@ -679,7 +685,9 @@ class Keep:
         return [(e.get("uid"), k) for k in ("in", "out")]
 
     def dcos(self, s):
-        return [d for t in s.find("termList") if (d := self.now.dco(t.get("uid"))) is not None]
+        """A structure's tunnels. Those of an In Place pair are listed there too, but go with their own node."""
+        paired = {id(self.now.dco(t.get("uid"))) for p in self.pairs.get(s.get("uid"), ()) for n in p for t in n.find("termList") or ()}
+        return [d for t in s.find("termList") if (d := self.now.dco(t.get("uid"))) is not None and id(d) not in paired]
 
     def resize(self, s, h, w):
         """Give a structure a size. What sits on its right or bottom border stays there."""
@@ -1039,8 +1047,10 @@ class Keep:
                     order, off = hit
                     if len(ends) == 2 and any(off):
                         table = bend(table, *off)
-                    if table and not (len(ends) > 2 and any(off)) and (best is None or abs(off[0]) + abs(off[1]) < best[0]):
-                        best = abs(off[0]) + abs(off[1]), order, table
+                    # parallel wires between two nodes all fit each other, so the place of the first end decides then
+                    far = abs(off[0]) + abs(off[1]), sum(abs(v - w) for v, w in zip(at[order[0]], there[0]))
+                    if table and not (len(ends) > 2 and any(off)) and (best is None or far < best[0]):
+                        best = far, order, table
                         lab = one
             if lab:
                 self.same[lab[4]] = s.get("uid")
