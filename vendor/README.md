@@ -7,6 +7,8 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
 
 1. `elementwise_join`: arithmetic on arrays of clusters and nested clusters keeps its shape.
 2. `Select` takes its output type from `t`/`f`.
+3. `vi2aixml.py` tells `Format Into String` from `Format Into File` by the output when the input is not wired.
+6. `docs/aixml-reference.md` has a row for `Format Into String`.
 
 `pywin32/` is from the PyPI wheel of pywin32 312 for Python 3.14, cut down to what `lv` loads: `pythoncom`, `pywintypes`,
 `win32com.client` and `win32com.server`, and the Python files of `win32/lib`.

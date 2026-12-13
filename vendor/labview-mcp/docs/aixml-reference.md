@@ -1598,7 +1598,7 @@ string is the kind of thing an author assumes is illegal and works around.
 | `Close Reference` | `reference`, `error in (no error)` | `error out` |
 | `Build Path` | `base path`, `name or relative path` | `appended path` |
 | `Random Number (0-1)` | — | `number\3A 0 to 1` |
-| `Format Into String` | `initial string`, `error in`, **exactly one** `input 1`, `format string` (93/150) — the arity does NOT expand from AIXML; use `Concatenate Strings` plus one converter per value | `resulting string`, `error out` |
+| `Format Into String` | `initial string`, `error in`, `input 1`, `input 2`, ... one per specifier, `format string` | `resulting string`, `error out` |
 | `Increment` | `x` | `x+1` |
 | `Unbundle / Bundle Elements` | `input cluster` (72/144) | `output cluster` (72/144) |
 | `Unbundle` | `cluster` | varies per instance (58 shapes) |

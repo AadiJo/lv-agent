@@ -4247,6 +4247,12 @@ class Reader:
             dirs = [not self._is_out(t) for t in terms]
         if cls in ("printf", "scanf") and len(terms) > 4:
             src = self.tid_tree(terms[1])
+            if src is None or src.get("Type") not in ("Path", "Refnum", "String"):
+                src = self.tid_tree(terms[2])       # lv-agent patch 3: an unwired input, the output tells
+            if src is not None and src.get("Type") == "String" and cls == "printf":
+                names = ["format string", "initial string", "resulting string", "error in", "error out"] \
+                    + ["input %d" % (i + 1) for i in range(len(terms) - 5)]
+                dirs = [True, True, False, True, False] + [True] * (len(terms) - 5)
             if src is not None and src.get("Type") in ("Path", "Refnum"):
                 # the FILE variants share the class: Format Into File / Scan From File take a
                 # path or a file refnum where the string ones take a string (NI's Format Into File
