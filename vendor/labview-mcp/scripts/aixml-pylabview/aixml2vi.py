@@ -1958,6 +1958,41 @@ def plain(tree):
     return t
 
 
+def elementwise_join(types):
+    """lv-agent patch 1: the result type of arithmetic on any nesting of arrays, clusters and numbers, as LabVIEW
+    works it out: a scalar spreads over a cluster's fields and an array's elements. None when that does not apply."""
+    def join(a, b):
+        a, b = typedef_inner(a), typedef_inner(b)
+        ka, kb = a.get("Type"), b.get("Type")
+        if ka in NUM_RANK and kb in NUM_RANK:
+            return numeric_join([a, b])
+        if kb == "Array" and ka != "Array":
+            a, b, ka, kb = b, a, kb, ka
+        if ka == "Array":
+            inner = join(elem_of(a), elem_of(b) if kb == "Array" else b)
+            parts = [inner]
+        elif kb == "Cluster" and ka in NUM_RANK:
+            return join(b, a)
+        elif ka == "Cluster" and (kb in NUM_RANK or kb == "Cluster" and len(fields(a)) == len(fields(b))):
+            parts = [join(f, g) for f, g in zip(fields(a), fields(b) if kb == "Cluster" else [b] * len(fields(a)))]
+        else:
+            return None
+        if None in parts:
+            return None
+        out = copy.deepcopy(unlabel(a))
+        for old, new in zip(fields(out), parts):
+            new = copy.deepcopy(unlabel(new))
+            if old.get("Label") is not None:
+                new.set("Label", old.get("Label"))
+            out.insert(list(out).index(old), new)
+            out.remove(old)
+        return out
+    result = types[0] if types else None
+    for t in types[1:]:
+        result = join(result, t) if result is not None else None
+    return result
+
+
 def numeric_join(types):
     """The type LabVIEW coerces mixed numeric inputs to: the widest representation wins.
     Non-numeric groups are returned as the first member - they are not coerced."""
@@ -5619,6 +5654,24 @@ class Composer:
                             and not canon[j].startswith(b"error terminal"):
                         joined[j] = out_t
                 scalar_into_compound.update(i for i in wired_in if new_types[i].get("Type") in NUM_RANK)
+            def flat(t):        # what the two rules above know: a number, or one array or cluster of numbers
+                t = typedef_inner(t)
+                return t.get("Type") in NUM_RANK or (fields(t) and all(f.get("Type") in NUM_RANK for f in fields(t)))
+            if not all(flat(new_types[i]) for i in wired_in) or (cl and arr):
+                nested = elementwise_join([new_types[i] for i in wired_in])     # lv-agent patch 1
+                if nested is not None:
+                    for j in range(len(terms)):
+                        if j not in wired_in and not canon[j].startswith(b"error terminal"):
+                            joined[j] = nested
+                    scalar_into_compound.update(wired_in)
+        if name == "Select":
+            # lv-agent patch 2: the output is what t and f carry, never the boolean's type
+            data = [new_types[idx_of[id(by_name[k])]] for k in ("t", "f")
+                    if k in by_name and idx_of[id(by_name[k])] in wired_in]
+            if data and typedef_inner(data[0]).get("Type") not in NUM_RANK:
+                for j, t in enumerate(terms):
+                    if j not in wired_in and int(t.find("dco").findtext("objFlags") or 0) & 1:
+                        joined[j] = unlabel(data[0])
         if name in self.CONVERT_TO:
             # a numeric CONVERSION of a cluster of numbers converts each field: To Double
             # Precision Float on the Caption Font Size cluster of make_axes_caption.vi is that
@@ -7805,7 +7858,8 @@ class Composer:
         arr = types.get("array")
         if name == "Compound Arithmetic":
             for k in want_out:
-                types[k] = numeric_join(wired) if wired else types.get(k)
+                nested = elementwise_join(wired) if any(typedef_inner(w).get("Type") in ("Array", "Cluster") for w in wired) else None
+                types[k] = nested if nested is not None else numeric_join(wired) if wired else types.get(k)
         elif name == "Initialize Array" and types.get("element") is not None:
             a = ET.Element("TypeDesc", {"Type": "Array", "Format": "inline"})
             for _ in [k for k in by_key if k.startswith("dimension size")]:
