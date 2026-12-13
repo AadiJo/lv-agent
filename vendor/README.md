@@ -39,5 +39,6 @@ v2027.0.0-alpha-8.3 of https://github.com/ni/wpilib-labview (BSD-3-Clause). The 
 - `Stop`, `Start` and `Restart` in `Deployed Project Status`, `Systemcore.txt` and the script `systemcore-deploy`: from NI's
   commit 9a34c556, which is newer than the release. The three VIs are changed: they take the open project, as the other
   commands of the menu do, and show the answer of the script. The robot's own software has to know the three commands too.
+  `Systemcore.txt` has no line for `Use the Robot Image's Add-ons.vi`, which is not in NI's release for Windows.
 
 Once a release of NI has all this, the folder can go.

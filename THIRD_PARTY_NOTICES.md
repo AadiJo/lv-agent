@@ -11,7 +11,7 @@ repository, at the places named here.
 | [CPython](https://www.python.org), Copyright (c) Python Software Foundation | 3.14.5 | PSF-2.0 | [python-3.14.5.txt](licenses/python-3.14.5.txt) |
 | [Pillow](https://python-pillow.github.io) and the image libraries in it | 12.2.0 | MIT-CMU, and those of the libraries | [pillow-12.2.0.txt](licenses/pillow-12.2.0.txt) |
 | [pywin32](https://github.com/mhammond/pywin32), Copyright (c) Mark Hammond, Greg Stein and others | 312, only the parts that are used | BSD-3-Clause | [win32](vendor/pywin32/win32/License.txt), [win32com](vendor/pywin32/win32com/License.txt) |
-| [ni/wpilib-labview](https://github.com/ni/wpilib-labview), Copyright (c) National Instruments Corp. | 12 files of `systemcore-deploy`, commit 9a34c556, 9 of them changed | BSD-3-Clause | [LICENSE](vendor/systemcore-deploy/LICENSE) |
+| [ni/wpilib-labview](https://github.com/ni/wpilib-labview), Copyright (c) National Instruments Corp. | 12 files of `systemcore-deploy`, commit 9a34c556, 10 of them changed | BSD-3-Clause | [LICENSE](vendor/systemcore-deploy/LICENSE) |
 
 [vendor/README.md](vendor/README.md) lists what was changed in labview-mcp and in NI's add-on. Each changed spot in labview-mcp
 is marked `lv-agent patch`.
