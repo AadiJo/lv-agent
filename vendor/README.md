@@ -9,6 +9,7 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
 2. `Select` takes its output type from `t`/`f`.
 3. `vi2aixml.py` tells `Format Into String` from `Format Into File` by the output when the input is not wired.
 6. `docs/aixml-reference.md` has a row for `Format Into String`.
+11. `lvheap.rebuild` leaves out the compiled code (`VICD`), which pylabview cannot write back. LabVIEW compiles again on load.
 
 `pywin32/` is from the PyPI wheel of pywin32 312 for Python 3.14, cut down to what `lv` loads: `pythoncom`, `pywintypes`,
 `win32com.client` and `win32com.server`, and the Python files of `win32/lib`.
