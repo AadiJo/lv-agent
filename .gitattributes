@@ -1,0 +1,3 @@
+* -text
+vendor/** linguist-vendored
+*.ps1 linguist-language=PowerShell
