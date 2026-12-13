@@ -230,9 +230,9 @@ class Keep:
         if aixml2vi.type_sig(bare(types[0])) != shape:
             return None
         links = [("FPHP" if el.tag != "Constant" else "BDHP", int(e.get("uid"))) for e in linked(part[0])]
-        if any(k not in self.links or self.target(self.links[k]) not in self.ctls for k in links):
+        if any(k not in self.links for k in links):
             return None
-        kind = aixml2vi.typedef_body(ddo) if ddo.get("class") == "typeDef" else ddo
+        kind = next(p for p in ddo.find("partsList") if p.findtext("partID") == "8010") if ddo.get("class") == "typeDef" else ddo
         if el.tag == "Constant" and was.get("value") != el.get("value") and kind.get("class") not in ("stdColorNum", "stdRing", "stdBool"):
             return None                                       # its box was as wide as the old value
         heap = self.own(c, part)
@@ -268,7 +268,11 @@ class Keep:
                 if n == len(have):
                     new.append(copy.deepcopy(font))
                 e.text = str(n)
-        return c.instantiate("", part=(heap, part[1], ""))[0]
+        heap = c.instantiate("", part=(heap, part[1], ""))[0]
+        for e in heap.iter():
+            if e.get("class") == "stdClust":
+                e.set(c.CLUSTER_ORIGIN, "own")                # the inside of a cluster constant goes by the place on the diagram
+        return heap
 
     def old_rect(self, uid):
         e = self.heap.full.get(self.terminal.get(uid, uid))
@@ -858,7 +862,7 @@ class Keep:
                 to.append(new)
             for e in objects:
                 ET.SubElement(new.find("LinkOffsetList"), "Offset").text = "0x%04X" % int(e.get("uid"))
-            if not any(self.target(p) == name for p in info.iterfind("VICC")):
+            if name in self.ctls and not any(self.target(p) == name for p in info.iterfind("VICC")):
                 rec, tree = self.ctls[name]
                 rec = copy.deepcopy(rec)
                 rec.find("TypeDesc").set("TypeID", str(self.c.types.use(self.c.types.register(tree))))

@@ -1523,7 +1523,7 @@ class Reader:
         self.prop_items = {}     # property node uid -> its items' code paths, in field order
         self.diags = []         # every diagram walked, for wiring
         self.attachments = None  # comment attachment objects by uid (comments())
-        self.anchored = {}       # anchored comments: object uid -> text, set as comment= in read()
+        self.anchored = []       # anchored comments: (object uid, FreeLabel), given their about= in read()
         self.ordered_inputs = {}   # element -> its inputs in TERMINAL order, unwired ones listed
         self.ordered_ports = []    # (element, attr, [(term uid, name)]) rewritten after wiring
         self.term_net = {}
@@ -2134,18 +2134,15 @@ class Reader:
             for t in self.b.bd.iter("SL__arrayElement"):
                 if t.get("class") == "term" and t.find("dco") is not None and t.find("dco").get("uid"):
                     term_of_dco.setdefault(t.find("dco").get("uid"), t.get("uid"))
-            for uid, text in self.anchored.items():
+            for uid, lab in self.anchored:
                 e = by_uid.get(uid)
                 if e is None:
                     owner = self.term_owner.get(uid) if uid in self.term_owner else \
                         self.term_owner.get(term_of_dco.get(uid)) if term_of_dco.get(uid) in self.term_owner else None
                     if owner is not None and owner is not IGNORED and owner is not MISSING:
                         e = owner[0]
-                if e is None:
-                    self.notes.append("comment anchored to object %s, which has no element here: %r"
-                                      % (uid, text[:60]))
-                else:
-                    e.set("comment", escape_description(text))
+                if e is not None and e.get("uid"):
+                    lab.set("about", e.get("uid"))
         for name, (status, detail) in sorted(self.typedef_findings().items()):
             self.notes.append("typedef %s: %s - %s" % (
                 name, "DRIFT, the embedded copy is stale" if status == "drift"
@@ -2240,7 +2237,8 @@ class Reader:
         partsList, a subdiagram label carries partID 8024), and each points at an `attachment`.
         An attachment holding an `attachedObject` is a comment ANCHORED to that object: NI writes
         it as `comment=` on the object's element (Call, Node, Constant, Structure ... 178 of them
-        in the cached exports), collected here and set once every element exists. One without is
+        in the cached exports). lv-agent patch 15: here it is a FreeLabel like any other, with
+        about="uid" of that element, set once every element exists (a wire has none). One without is
         a free comment: `<FreeLabel comment="..." uid=<the label's uid>/>` in this diagram -
         2 603 in the cached exports, escaped like a description."""
         if self.attachments is None:
@@ -2265,11 +2263,11 @@ class Reader:
             a = o.find("attachment")
             att = self.attachments.get(a.get("uid")) if a is not None else None
             owner = att.find("attachedObject") if att is not None else None
+            el = ET.Element("FreeLabel", {"comment": escape_description(text),
+                                          "uid": o.get("uid"), "uid_parent": parent_uid})
+            container.append(el)
             if owner is not None and owner.get("uid"):
-                self.anchored.setdefault(owner.get("uid"), text)
-                continue
-            container.append(ET.Element("FreeLabel", {"comment": escape_description(text),
-                                                      "uid": o.get("uid"), "uid_parent": parent_uid}))
+                self.anchored.append((owner.get("uid"), el))
 
     # ---- elements ----------------------------------------------------------------------------
     def default_value(self, tree, dd, snap=None, what="default"):

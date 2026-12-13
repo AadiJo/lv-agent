@@ -22,6 +22,7 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
     decorations, tab pages, panel scroll position, VI properties, typedef links and polymorphic calls are put back. The place
     of an array or cluster constant is also worked out inside a typedef's holder.
 13. A value that leaves a flat sequence through its top or bottom edge still does so after an edit.
+15. `vi2aixml.py` reads a comment tied to an object as a `FreeLabel` with `about="uid"`, so an edit keeps it.
 
 `pywin32/` is from the PyPI wheel of pywin32 312 for Python 3.14, cut down to what `lv` loads: `pythoncom`, `pywintypes`,
 `win32com.client` and `win32com.server`, and the Python files of `win32/lib`.
