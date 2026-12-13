@@ -16,6 +16,7 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
 8. `Composer.reserved`: the text's own uids. No part takes one before its owner, so an object keeps its uid.
 9. `vi2aixml.py` calls a loop tunnel indexing by its `TunnelType` only. An inner DCO alone is a plain tunnel: all 94 cases in
    222 VIs had a scalar source.
+10. The skeleton's own parts give way to the text's uids, so a new VI has the numbers of its text, low ones too.
 11. `lvheap.rebuild` leaves out the compiled code (`VICD`), which pylabview cannot write back. LabVIEW compiles again on load.
 
 `pywin32/` is from the PyPI wheel of pywin32 312 for Python 3.14, cut down to what `lv` loads: `pythoncom`, `pywintypes`,

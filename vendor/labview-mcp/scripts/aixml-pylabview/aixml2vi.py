@@ -3125,6 +3125,12 @@ class Composer:
                 lst.remove(c)
         self.diagrams = {"root": self.root}     # AIXML uid of a structure -> its Diagram
         self.used_uids = set(lvheap.all_uids(self.fp)) | set(lvheap.all_uids(self.bd))
+        # lv-agent patch 10: the text's uids stay as they are, the skeleton's own parts give way
+        moved = {u: self.alloc() for u in sorted(self.used_uids & self.reserved)}
+        for e in (*self.fp.iter(), *self.bd.iter()):
+            if (e.get("uid") or "").isdigit() and int(e.get("uid")) in moved:
+                e.set("uid", str(moved[int(e.get("uid"))]))
+        self.used_uids -= set(moved)
         self.ends = {}               # (aixml uid, terminal) -> (heap term uid, Diagram)
         self.net_type = {}           # net -> inlined type tree (unlabelled)
         # (what, net, wanted type tree) for a sink whose type is FIXED - judged after wiring,
