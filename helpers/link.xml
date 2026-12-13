@@ -1,0 +1,37 @@
+<VI _name="link.vi" description="Replaces a control, the element of an array control, or a constant by a typedef .ctl, as Replace in its menu does.">
+ <Control _name="path" type="path" uid="1" value=""/>
+ <Control _name="uid" type="int32" uid="2" value="0"/>
+ <Control _name="ctl" type="path" uid="5" value=""/>
+ <Control _name="kind" type="string" uid="6" value="control"/>
+ <Node _name="Open VI Reference" uid="3" inputs="vi path:1,error in (no error):" outputs="vi reference,error out"/>
+ <Call target="UID to GObject Reference.vi" uid="4" inputs="Owning VI:3.vi reference,UID:2,error in (no error):3.error out" outputs="error out,dup Owning VI:,GObject"/>
+ <Structure _name="Case Structure" uid="30" selectin="6">
+  <Tunnel _id="In1" uid="31" in="4.GObject"/>
+  <Tunnel _id="In2" uid="32" in="4.error out"/>
+  <Tunnel _id="In3" uid="33" in="5"/>
+  <CaseFrame uid="40" selector="&quot;control&quot;, Default">
+   <Tunnel _id="In1" uid="41"/><Tunnel _id="In2" uid="42"/><Tunnel _id="In3" uid="43"/>
+   <Constant type="ref{LV.Control}" uid="44" value=""/>
+   <Node _name="To More Specific Class" uid="45" inputs="reference:41,error in:42,target class:44" outputs="specific class reference,error out"/>
+   <Node _name="Invoke Node" uid="46" target="Replace" type="{LV.Control}" inputs="reference:45.specific class reference,Path:43,error in (no error):45.error out" outputs="reference out:,error out,Replace:"/>
+   <Tunnel _id="Out1" uid="47" in="46.error out"/>
+  </CaseFrame>
+  <CaseFrame uid="50" selector="&quot;element&quot;">
+   <Tunnel _id="In1" uid="51"/><Tunnel _id="In2" uid="52"/><Tunnel _id="In3" uid="53"/>
+   <Constant type="ref{LV.Array}" uid="54" value=""/>
+   <Node _name="To More Specific Class" uid="55" inputs="reference:51,error in:52,target class:54" outputs="specific class reference,error out"/>
+   <Node _name="Property Node" uid="58" fields="read+Array Element" type="{LV.Array}" inputs="reference:55.specific class reference,error in (no error):55.error out" outputs="Array Element,reference out:,error out"/>
+   <Node _name="Invoke Node" uid="56" target="Replace" type="{LV.Control}" inputs="reference:58.Array Element,Path:53,error in (no error):58.error out" outputs="reference out:,error out,Replace:"/>
+   <Tunnel _id="Out1" uid="57" in="56.error out"/>
+  </CaseFrame>
+  <CaseFrame uid="60" selector="&quot;constant&quot;">
+   <Tunnel _id="In1" uid="61"/><Tunnel _id="In2" uid="62"/><Tunnel _id="In3" uid="63"/>
+   <Constant type="ref{LV.Constant}" uid="64" value=""/>
+   <Node _name="To More Specific Class" uid="65" inputs="reference:61,error in:62,target class:64" outputs="specific class reference,error out"/>
+   <Node _name="Invoke Node" uid="66" target="Replace" type="{LV.Constant}" inputs="reference:65.specific class reference,Path:63,error in (no error):65.error out" outputs="reference out:,error out,Replace:"/>
+   <Tunnel _id="Out1" uid="67" in="66.error out"/>
+  </CaseFrame>
+  <Tunnel _id="Out1" uid="34"/>
+ </Structure>
+ <Indicator _name="error" type="cluster{bool.status,int32.code,string.source}" uid="99" value="[false,0,]" in="34"/>
+</VI>

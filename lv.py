@@ -321,6 +321,21 @@ class LabVIEW_:
             v.SaveInstrument()
         self.call(go)
 
+    def link(self, vi, jobs):
+        """Make controls and constants instances of a typedef again. jobs: [(uid, .ctl, kind)]. Returns the errors."""
+        helper = _helper("link")
+
+        def go(app):
+            v = _open(app, vi)
+            held = [_open(app, ctl) for _, ctl, _ in jobs]  # one that leaves memory halfway asks to be saved
+            got = [_ask(app, helper, {"path": str(vi), "uid": u, "ctl": str(ctl), "kind": kind}, "error")[0] for u, ctl, kind in jobs]
+            v.SaveInstrument()
+            del v, held
+            return got
+        got = self.call(go)
+        _new_size(vi)
+        return got
+
     def busy(self, vi):
         """Stop when the open LabVIEW holds the VI in a state that a write would destroy."""
         if self.before and (why := next((m[2] for m in self.in_memory([vi]) if m[2]), "")):
@@ -698,6 +713,27 @@ def _trailers(old_xml, new_xml):
     return new_xml.rstrip() + "\n" + "\n".join(keep) + "\n"
 
 
+def _relink(lv, wanted, draft):
+    """Have LabVIEW put back the typedef links that the composer cannot write: a typedef in a typedef, an array, a
+    member of a library. Returns (notes, uids that LabVIEW replaced by a linked object)."""
+    import aixml2vi
+    have, jobs = _elements(ET.fromstring(lvtext.PI.sub("", read_full(draft)))), []
+    for u, e in _elements(ET.fromstring(lvtext.PI.sub("", wanted))).items():
+        if e.get("ctl") and u in have and not have[u].get("ctl"):
+            ctl = Path(e.get("ctl").replace(r"\5C", "\\"))
+            defined = aixml2vi.ctl_typedef(str(ctl))[0]
+            whole = defined is not None and defined.find("TypeDesc").get("Type") == "Array"
+            kind = "constant" if e.tag == "Constant" else "element" if have[u].get("type", "").startswith("array") and not whole else "control"
+            jobs.append((e, ctl, kind))
+    if not jobs:
+        return [], set()
+    if not lv:
+        return [f"{e.tag} {e.get('_name')} {e.get('uid')} is no longer linked to {ctl.name}: only LabVIEW can do that, write without --no-check" for e, ctl, _ in jobs], set()
+    got = lv.link(draft, [(int(e.get("uid")), ctl, kind) for e, ctl, kind in jobs])
+    return [f"{e.tag} {e.get('_name')} {e.get('uid')} is NOT linked to {ctl.name}: {code} {source.splitlines()[0]}"
+            for (e, ctl, _), (failed, code, source) in zip(jobs, got) if failed], {e.get("uid") for e, _, _ in jobs}
+
+
 def _lost(wanted, draft, relinked=()):
     """Objects and wires of the text that the file does not have."""
     import lvmerge
@@ -784,7 +820,8 @@ def cmd_write(paths, opt):
                             new = _trailers(old, new)
                 if not draft.exists():
                     laid, notes = compose(new, draft, v if swap else None)
-                    notes += _lost(new, draft)
+                    unlinked, relinked = _relink(lv, new, draft)
+                    notes += unlinked + _lost(new, draft, relinked)
                     how += f", {laid}" if swap else ""
                 state = "NOT checked in LabVIEW"
                 if lv:
