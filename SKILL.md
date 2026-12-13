@@ -56,7 +56,7 @@ A comment is `<FreeLabel comment="text"/>`, with `\0A` for a new line. Give a ne
 - Nodes, structures, constants and controls keep their uid when a VI is rebuilt. Tunnels, shift registers and Feedback Nodes get new ones: read the VI again before the next edit or a `--probe` on one of those. So does a control or constant whose typedef link LabVIEW had to put back. A new element needs a uid that is not in the text yet.
 - Change only constants and comments (new ones, new words, removed ones) and nothing else in the file is touched: the output says "in place, layout kept". Any other edit rebuilds the diagram, which takes longer, since each caller is checked too. In a rebuild the icon, VI properties, colours, decorations, tab controls, labels, typedef links and the look of each control stay. So do wire labels, the case or frame on show, the look of comments, and the polymorphic selector of a call whose instance is unchanged. So do the arrow from a comment to an object or a wire, as long as that is still there, pictures and lines on the diagram, and where the diagram is scrolled to. In the text `about="UID"` on a `FreeLabel` names the object its arrow points to; you cannot draw a new arrow. A control or constant whose type changes gets the standard look.
 - `lv write` prints a `note:` for everything it had to leave out. Pass it on.
-- A `note:` about an overlap names a spot that your edit made worse: "wire 12 runs behind Add #7", "Comment #30 covers Add #7". Fix it with `lv layout` (below) or say why it stays. An overlap that was there before is not listed.
+- A `note:` about an overlap names a spot that your edit made worse: "wire 12 runs behind Add #7", "Comment #30 covers Add #7". Fix it with `lv layout` (below) or say why it stays. An overlap that was there before is not listed. A rebuild that made none says "no new overlaps": do not list the layout to check.
 - A new VI comes out clean: the diagram through Clean Up Diagram, the panel lined up with controls left and indicators right, the window sized to fit. Do not place things by hand first, look at it, then change what you do not like.
 - It refuses a VI with unsaved changes in LabVIEW, or one that is running there. `--discard` throws away the user's work: ask first.
 - The user may have the VI open. Its windows stay where they are and show the new code after the write. Do not close, reopen or `lv refresh` a VI that you wrote with `lv write`.
@@ -111,6 +111,13 @@ Make the space first, then write the code that goes there.
 ```
 
 - A wire is named where it starts: `uid`, or `uid.output` when the element has several outputs. `inputs="terminal:wire,..."`, nothing after the colon is unwired. List every terminal with the exact name `lv find` gives.
+- The common nodes, which need no `lv find`. Their inputs are `x`, or `x` and `y`.
+
+  | inputs | node and its output |
+  |---|---|
+  | `x` | `Not` `.not. x?`, `Increment` `x+1`, `Decrement` `x-1`, `Negate` `-x`, `Equal To 0?` `x = 0?` |
+  | `x`, `y` | `And` `x .and. y?`, `Or` `x .or. y?`, `Not And` `.not. (x .and. y)?`, `Equal?` `x = y?`, `Not Equal?` `x != y?`, `Greater?` `x > y?`, `Less?` `x < y?`, `Greater Or Equal?` `x >= y?`, `Less Or Equal?` `x <= y?`, `Add` `x+y`, `Subtract` `x-y`, `Multiply` `x*y`, `Divide` `x/y` |
+  | `t`, `s`, `f` | `Select` `s? t\3Af` |
 - In names and text write `:` as `\3A`, `,` as `\2C`, a backslash as `\5C`, a new line as `\0A`.
 - Types: `double single int32 uint16 bool string path`, `array{double}`, `array.2{double}` for 2D, `cluster{double.x,string.name}`, `uint16{Off,On}` for an enum (its value is the index).
 - **Loops.** The iteration number is the wire named in `count`. A tunnel with `mode="index"` indexes. A While Loop ends with `<Condition uid="20" value="stop" inputs="value:WIRE"/>`.

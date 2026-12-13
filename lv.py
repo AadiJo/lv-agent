@@ -1312,7 +1312,7 @@ def cmd_write(paths, opt):
                         draft = _settle(lv, draft)
                     notes += unlinked + _lost(new, draft, relinked)
                     how += f", {laid}" if swap else ""
-                state = "NOT checked in LabVIEW"
+                state, clear = "NOT checked in LabVIEW", ""
                 if lv:
                     state = "LabVIEW accepts it"
                     if errors := lv.errors(draft):
@@ -1326,14 +1326,16 @@ def cmd_write(paths, opt):
                         lv.errors(draft)                      # a file with a bad object opens once, then no more: this raises
                     if how == "new":
                         draft = _tidy(lv, draft, "<?lvmcp window" in new)
-                    if how == "new" or swap:
-                        notes += _overlaps(lv, draft, v if swap else None)
+                    if how == "new" or swap:                  # said when clean too, so that nobody lists the layout to see
+                        over = _overlaps(lv, draft, v if swap else None)
+                        notes += over
+                        clear = "" if over else ", no new overlaps" if swap else ", no overlaps"
                 if lv and swap:
                     if n := _swap(lv, draft, v):
                         state += f", and so are its {n} caller(s)" if "accepts" in state else ""
                 else:
                     _put(lv, draft, v)
-                print(f"{v.name}: {how}, {state} ({time.perf_counter() - t:.1f} s)", *notes, *stay, sep="\n  note: ")
+                print(f"{v.name}: {how}, {state}{clear} ({time.perf_counter() - t:.1f} s)", *notes, *stay, sep="\n  note: ")
             except (Fail, ValueError, OSError, ET.ParseError) as e:
                 bad = 1
                 print(f"{v.name}: {e}")
