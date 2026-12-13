@@ -772,11 +772,15 @@ class Keep:
 
     def polymorphic(self):
         """The composer calls the instance of a polymorphic VI. Make that a call of the polymorphic VI again, with its
-        selector, where the text has the same instance. To be called before the composer writes the links."""
+        selector, where the text has the same instance. A property node keeps its options (short or long names, ignore
+        errors). To be called before the composer writes the links."""
         back, links = set(), self.main.find("LIbd/Section/BDHP")
         there = {int(o.text, 0): p for p in (links.iter("PUPV") if links is not None else ()) for o in p.iter("Offset")}
         for u, was in self.heap.full.items():
             n, el, link = self.now.full.get(u), self.c._by_uid.get(u), there.get(int(u))
+            if n is not None and el is not None and n.get("class") == was.get("class") and n.get("class") in ("propNode", "invokeNode") \
+                    and all(el.get(k) == self.text[u].get(k) for k in ("_name", "fields", "link", "type")):
+                n.find("objFlags").text = was.findtext("objFlags")
             if u not in self.calls or n is None or n.get("class") != "iUse" or link is None or link.get("LinkSaveFlag") != "0" \
                     or self.target(link) not in self.polys or any(el.get(k) != self.text[u].get(k) for k in ("target", "instance")):
                 continue
@@ -867,7 +871,8 @@ class Keep:
     # ---- wires ---------------------------------------------------------------------------------------------------
 
     def wires(self):
-        """After the composer has routed: a wire between the same objects keeps its old corners. Returns how many do."""
+        """After the composer has routed: a wire between the same objects keeps its old corners, and its
+        label. Returns how many do."""
         label = {t: k[0] for k, (t, _) in self.c.ends.items()}
         hot = lambda heap, t: self.c.hotpoints.of(*g) if (g := heap.geo.rect(t)) else None
         old = {}
@@ -877,7 +882,7 @@ class Keep:
                 who = [self.owner.get(t) for t in ts]
                 at = [hot(self.heap, t) for t in ts]
                 if None not in who and None not in at and len(ts) > 1:
-                    old.setdefault(tuple(sorted(who)), []).append((who, at, s.findtext("compressedWireTable")))
+                    old.setdefault(tuple(sorted(who)), []).append((who, at, s.findtext("compressedWireTable"), s.find("label")))
         n = 0
         for s in self.c.bd.iter("SL__arrayElement"):
             if s.get("class") != "signal" or s.find("termList") is None:
@@ -887,14 +892,22 @@ class Keep:
             at = [hot(self.now, t.get("uid")) for t in ends]
             if None in who or None in at:
                 continue
-            best = None
-            for was, there, table in old.get(tuple(sorted(who)), ()):
+            best, same = None, old.get(tuple(sorted(who)), ())
+            lab = same[0] if len(same) == 1 else None
+            for one in same:
+                was, there, table = one[:3]
                 if hit := self.match(was, there, who, at):
                     order, off = hit
                     if len(ends) == 2 and any(off):
                         table = bend(table, *off)
                     if table and not (len(ends) > 2 and any(off)) and (best is None or abs(off[0]) + abs(off[1]) < best[0]):
                         best = abs(off[0]) + abs(off[1]), order, table
+                        lab = one
+            if lab and lab[3] is not None:                    # it goes along with the wire's first end
+                (y, x), (b, a) = at[who.index(lab[0][0])], lab[1][0]
+                own = self.own(self.c, (lab[3], []))
+                put(own, [v + d for v, d in zip(rect(own), (y - b, x - a) * 2)])
+                s.insert(list(s).index(s.find("termList")) + 1, own)
             if best:
                 s.find("termList")[:] = [ends[i] for i in best[1]]
                 s.find("compressedWireTable").text = best[2]
