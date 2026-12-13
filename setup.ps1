@@ -130,12 +130,13 @@ function Invoke-AdminSteps {
     # Copied first, so that the bytes that are checked are the bytes that are unpacked.
     $temp = Join-Path $env:SystemRoot "Temp\lv-setup-$([guid]::NewGuid())"
     New-Item -ItemType Directory $temp | Out-Null
-    Copy-Item (Join-Path $Work 'wpilib.zip') $temp
-    if ((Get-FileHash (Join-Path $temp 'wpilib.zip') -Algorithm SHA256).Hash -ne $WpilibHash) { throw 'the add-on archive is not the expected one' }
-    Expand-Archive (Join-Path $temp 'wpilib.zip') (Join-Path $temp 'x')
-    if (-not (Test-Path $AddOns)) { New-Item -ItemType Directory $AddOns | Out-Null }
-    foreach ($part in Get-MissingAddOns) { Copy-Item (Join-Path $temp "x\lvaddons\$part") $AddOns -Recurse; "add-on $part" }
-    Remove-Item $temp -Recurse -Force
+    try {
+      Copy-Item (Join-Path $Work 'wpilib.zip') $temp
+      if ((Get-FileHash (Join-Path $temp 'wpilib.zip') -Algorithm SHA256).Hash -ne $WpilibHash) { throw 'the add-on archive is not the expected one' }
+      Expand-Archive (Join-Path $temp 'wpilib.zip') (Join-Path $temp 'x')
+      if (-not (Test-Path $AddOns)) { New-Item -ItemType Directory $AddOns | Out-Null }
+      foreach ($part in Get-MissingAddOns) { Copy-Item (Join-Path $temp "x\lvaddons\$part") $AddOns -Recurse; "add-on $part" }
+    } finally { Remove-Item $temp -Recurse -Force }
   }
 }
 
@@ -176,7 +177,11 @@ if ($SelfTest) { Invoke-SelfTest; exit 0 }
 $missing = @(Get-Missing)
 if ($missing) { Write-Host 'Missing:'; $missing | ForEach-Object { Write-Host "  $($_.Text)" } } else { Write-Host 'Everything is set up.' }
 if (-not $Install) {
-  if ($missing) { Write-Host "`nTo set this up: .\setup.ps1 -Install -AcceptNILicense"; exit 1 }
+  if ($missing) {
+    $accept = if ($missing.Step -contains 'labview') { ' -AcceptNILicense' }
+    Write-Host "`nTo set this up: .\setup.ps1 -Install$accept"
+    exit 1
+  }
   exit 0
 }
 
