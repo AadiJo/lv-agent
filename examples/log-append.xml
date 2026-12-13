@@ -1,0 +1,19 @@
+<VI _name="log-append.vi" description="Skeleton. Appends one line to a text file through a file REFNUM\3A Open/Create/Replace File (open or create)\2C Get File Size\2C Set File Position to the end\2C Write to Text File\2C Close File. The file is created when missing\3B an empty path gives a file error instead of a dialog. Copy the shapes\2C not the file.">
+ <Type id="1">cluster{bool.status,int32.code,string.source}</Type>
+ <Control _name="Log File" conIdx="0" connection="required" description="Full path of the text file to append to." type="path" uid="4200" value=""/>
+ <Control _name="Line" conIdx="5" connection="recommended" description="The text to append\2C without its line end." type="string" uid="4202" value=""/>
+ <Control _name="error in" conIdx="11" connection="required" description="Error from earlier code." type="$1" uid="4201" value="[false,0,]"/>
+ <FreeLabel comment="Open, seek to the end, write, close" uid="4290"/>
+ <Node _name="Empty String/Path?" inputs="string/path:4200" outputs="empty?" uid="4203"/>
+ <Constant _name="relative path (no dialog)" type="path" uid="4204" value="Log File is empty"/>
+ <Node _name="Select" inputs="t:4204,s:4203,f:4200" outputs="s? t\3Af" uid="4205"/>
+ <Constant _name="open or create" type="uint16{open,replace,create,open or create,replace or create,replace or create with confirmation}" uid="4206" value="3"/>
+ <Node _name="Open/Create/Replace File" inputs="file path (use dialog):4205,operation (0\3Aopen):4206,access (0\3Aread/write):,error in:4201,prompt:,disable buffering (F):" outputs="refnum out,cancelled:,error out" uid="4210"/>
+ <Node _name="Get File Size" inputs="file:4210.refnum out,error in:4210.error out" outputs="refnum out,size (in bytes),error out" uid="4211"/>
+ <Node _name="Set File Position" inputs="refnum:4211.refnum out,offset (in bytes) (0):4211.size (in bytes),error in:4211.error out" outputs="refnum out,error out" uid="4212"/>
+ <Constant _name="line end" type="string" uid="4213" value="&#10;"/>
+ <Node _name="Concatenate Strings" inputs="string:4202,string:4213" outputs="concatenated string" uid="4214"/>
+ <Node _name="Write to Text File" inputs="file (use dialog):4212.refnum out,text:4214,error in:4212.error out,prompt (Choose or enter file path):" outputs="refnum out,cancelled:,error out" uid="4215"/>
+ <Node _name="Close File" inputs="refnum:4215.refnum out,error in:4215.error out" outputs="path:,error out" uid="4216"/>
+ <Indicator _name="error out" conIdx="15" connection="recommended" description="error in\2C or the first error of this VI." type="$1" uid="4299" value="[false,0,]" in="4216"/>
+</VI>

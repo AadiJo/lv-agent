@@ -1,0 +1,34 @@
+<VI _name="error-case.vi" description="Skeleton. Does its work only when there is no error\3A a Case Structure on the error cluster with the frames No Error and Error. Inside No Error it raises its OWN error for a bad input (Error Cluster From Error Code)\2C and the error leaves the case through ONE tunnel. Copy the shapes\2C not the file.">
+ <Type id="1">cluster{bool.status,int32.code,string.source}</Type>
+ <Control _name="Value" conIdx="0" connection="recommended" description="The value to work on\3B negative values are refused with error 5000." type="double" uid="4200" value="0"/>
+ <Control _name="error in" conIdx="11" connection="required" description="Error from earlier code." type="$1" uid="4201" value="[false,0,]"/>
+ <FreeLabel comment="Work only when no error came in" uid="4290"/>
+ <Structure _name="Case Structure" selectin="4201.value" uid="4220">
+  <Tunnel _id="In1" uid="4221" in="4201"/>
+  <Tunnel _id="In2" uid="4222" in="4200"/>
+  <CaseFrame label="Double the value\2C refuse a negative one" selector="No Error" selectout="" uid="4230">
+   <Tunnel _id="In1" uid="4231"/>
+   <Tunnel _id="In2" uid="4232"/>
+   <Constant _name="two" type="double" uid="4233" value="2"/>
+   <Node _name="Multiply" inputs="x:4232,y:4233" outputs="x*y" uid="4234"/>
+   <Node _name="Less Than 0?" inputs="x:4232" outputs="x &lt; 0?" uid="4235"/>
+   <Constant _name="error code (0)" type="int32" uid="4236" value="5000"/>
+   <Constant _name="error message" type="string" uid="4237" value="Value must not be negative."/>
+   <Call target="Error Cluster From Error Code.vi" inputs="error code (0):4236,error in (no error):4231,error message (&quot;&quot;):4237,is warning? (False):,show call chain? (False):" outputs="error out" uid="4238"/>
+   <Node _name="Select" inputs="t:4238,s:4235,f:4231" outputs="s? t\3Af" uid="4239"/>
+   <Tunnel _id="Out1" uid="4240" in="4239"/>
+   <Tunnel _id="Out2" uid="4241" in="4234"/>
+  </CaseFrame>
+  <CaseFrame label="An error came in\3A pass it on\2C no result" selector="Error" selectout="" uid="4242">
+   <Tunnel _id="In1" uid="4243"/>
+   <Tunnel _id="In2" outputs="value:" uid="4244"/>
+   <Constant _name="no result" type="double" uid="4245" value="0"/>
+   <Tunnel _id="Out1" uid="4246" in="4243"/>
+   <Tunnel _id="Out2" uid="4247" in="4245"/>
+  </CaseFrame>
+  <Tunnel _id="Out1" uid="4248"/>
+  <Tunnel _id="Out2" uid="4249"/>
+ </Structure>
+ <Indicator _name="Result" conIdx="4" connection="recommended" description="Twice Value\3B 0 when an error came in." type="double" uid="4250" value="0" in="4249"/>
+ <Indicator _name="error out" conIdx="15" connection="recommended" description="error in\2C or the first error of this VI." type="$1" uid="4299" value="[false,0,]" in="4248"/>
+</VI>
