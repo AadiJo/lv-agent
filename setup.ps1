@@ -31,6 +31,8 @@ $LabVIEWVersion = [version]'26.3'
 $WpilibUrl = 'https://github.com/ni/wpilib-labview/releases/download/v2027.0.0-alpha-8.3/wpilib-labview-win-x64.zip'
 $WpilibHash = 'C21D27FB2498BA33F66AFF079D7EC2EA331B4CA1980C3FD457FECDE421295E96'
 $WpilibParts = 'wpilib', 'REVlib', 'systemcore-deploy'
+# Files that go on top of that release. Six of its systemcore-deploy VIs need LabVIEW 2027. See vendor\README.md.
+$Systemcore = Join-Path $PSScriptRoot 'vendor\systemcore-deploy\1'
 
 $Nipkg = Join-Path $env:ProgramFiles 'National Instruments\NI Package Manager\nipkg.exe'
 $AddOns = Join-Path $env:ProgramFiles 'NI\LVAddons'
@@ -59,7 +61,19 @@ function Get-Registered {
 
 function Test-Registered($lab) { (Get-Registered) -eq (Join-Path $lab.Path 'LabVIEW.exe') }
 
-function Get-MissingAddOns { $WpilibParts | Where-Object { -not (Test-Path (Join-Path $AddOns $_)) } }
+# True when the installed systemcore-deploy has every file of $Systemcore, byte for byte.
+function Test-Systemcore {
+  foreach ($file in Get-ChildItem $Systemcore -Recurse -File) {
+    $there = Join-Path $AddOns "systemcore-deploy\1$($file.FullName.Substring($Systemcore.Length))"
+    if (-not (Test-Path $there) -or (Get-FileHash $there).Hash -ne (Get-FileHash $file.FullName).Hash) { return $false }
+  }
+  $true
+}
+
+# The add-ons to install: those that are not there, and systemcore-deploy when it is another version.
+function Get-MissingAddOns {
+  $WpilibParts | Where-Object { -not (Test-Path (Join-Path $AddOns $_)) -or ($_ -eq 'systemcore-deploy' -and -not (Test-Systemcore)) }
+}
 
 # Agents that are used on this PC, by their folder, and the link each one gets to this folder.
 function Get-SkillLinks {
@@ -94,7 +108,8 @@ function Get-Missing {
     }
   }
   if (-not $NoWpilib -and ($gone = Get-MissingAddOns)) {
-    [pscustomobject]@{ Step = 'wpilib'; Text = "FRC add-ons of ni/wpilib-labview: $($gone -join ', ')" }
+    $names = $gone | ForEach-Object { if (Test-Path (Join-Path $AddOns $_)) { "$_ (another version is there)" } else { $_ } }
+    [pscustomobject]@{ Step = 'wpilib'; Text = "FRC add-ons of ni/wpilib-labview: $($names -join ', ')" }
   }
   if (-not $NoSkill) {
     foreach ($link in Get-SkillLinks) {
@@ -135,7 +150,18 @@ function Invoke-AdminSteps {
       if ((Get-FileHash (Join-Path $temp 'wpilib.zip') -Algorithm SHA256).Hash -ne $WpilibHash) { throw 'the add-on archive is not the expected one' }
       Expand-Archive (Join-Path $temp 'wpilib.zip') (Join-Path $temp 'x')
       if (-not (Test-Path $AddOns)) { New-Item -ItemType Directory $AddOns | Out-Null }
-      foreach ($part in Get-MissingAddOns) { Copy-Item (Join-Path $temp "x\lvaddons\$part") $AddOns -Recurse; "add-on $part" }
+      Copy-Item $Systemcore (Join-Path $temp 'x\lvaddons\systemcore-deploy') -Recurse -Force
+      foreach ($part in Get-MissingAddOns) {
+        $there = Join-Path $AddOns $part
+        if (Test-Path $there) {
+          $old = Join-Path $env:ProgramData "lv-agent\$part $(Get-Date -Format 'yyyy-MM-dd HHmmss')"
+          New-Item -ItemType Directory -Force (Split-Path $old) | Out-Null
+          Move-Item $there $old
+          "the $part that was there is now in $old"
+        }
+        Copy-Item (Join-Path $temp "x\lvaddons\$part") $AddOns -Recurse
+        "add-on $part"
+      }
     } finally { Remove-Item $temp -Recurse -Force }
   }
 }

@@ -11,8 +11,10 @@ repository, at the places named here.
 | [CPython](https://www.python.org), Copyright (c) Python Software Foundation | 3.14.5 | PSF-2.0 | [python-3.14.5.txt](licenses/python-3.14.5.txt) |
 | [Pillow](https://python-pillow.github.io) and the image libraries in it | 12.2.0 | MIT-CMU, and those of the libraries | [pillow-12.2.0.txt](licenses/pillow-12.2.0.txt) |
 | [pywin32](https://github.com/mhammond/pywin32), Copyright (c) Mark Hammond, Greg Stein and others | 312, only the parts that are used | BSD-3-Clause | [win32](vendor/pywin32/win32/License.txt), [win32com](vendor/pywin32/win32com/License.txt) |
+| [ni/wpilib-labview](https://github.com/ni/wpilib-labview), Copyright (c) National Instruments Corp. | 12 files of `systemcore-deploy`, commit 9a34c556, 9 of them changed | BSD-3-Clause | [LICENSE](vendor/systemcore-deploy/LICENSE) |
 
-[vendor/README.md](vendor/README.md) lists what was changed in labview-mcp. Each changed spot is marked `lv-agent patch`.
+[vendor/README.md](vendor/README.md) lists what was changed in labview-mcp and in NI's add-on. Each changed spot in labview-mcp
+is marked `lv-agent patch`.
 
 ## Inside the Python runtime
 
@@ -29,8 +31,8 @@ repository, at the places named here.
 
 ## From NI
 
-This repository has no NI software in it. `setup.ps1` downloads LabVIEW, NI Package Manager and the
-[ni/wpilib-labview](https://github.com/ni/wpilib-labview) add-ons from NI. NI's licence agreements apply to them.
+The only NI software in this repository is the 12 files of ni/wpilib-labview in the table above. `setup.ps1` downloads LabVIEW,
+NI Package Manager and the release of the add-ons from NI. NI's licence agreements apply to LabVIEW and NI Package Manager.
 
 The part templates in `vendor/labview-mcp/scripts/aixml-pylabview/parts` describe single controls, constants and nodes as
 LabVIEW saves them in a VI. labview-mcp collected them from VIs and publishes them under its MIT licence.

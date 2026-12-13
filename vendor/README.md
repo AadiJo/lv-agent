@@ -29,3 +29,15 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
 
 `pywin32/` is from the PyPI wheel of pywin32 312 for Python 3.14, cut down to what `lv` loads: `pythoncom`, `pywintypes`,
 `win32com.client` and `win32com.server`, and the Python files of `win32/lib`.
+
+`systemcore-deploy/` has the files that `setup.ps1` puts on top of NI's add-on of that name, from release
+v2027.0.0-alpha-8.3 of https://github.com/ni/wpilib-labview (BSD-3-Clause). The rest of the add-on comes from the release.
+
+- `SC Ask Robot`, `SC Choose Project`, `SC Choose Version`, `SC Deploy Dialog`, `SC Get Project` and `SC Pick Deploy`: NI
+  saved them in LabVIEW 2027, so LabVIEW 2026 cannot open them, and the Systemcore menu needs them. LabVIEW 2027 saved them
+  for 2026. The diagrams and panels are the same.
+- `Stop`, `Start` and `Restart` in `Deployed Project Status`, `Systemcore.txt` and the script `systemcore-deploy`: from NI's
+  commit 9a34c556, which is newer than the release. The three VIs are changed: they take the open project, as the other
+  commands of the menu do, and show the answer of the script. The robot's own software has to know the three commands too.
+
+Once a release of NI has all this, the folder can go.

@@ -67,5 +67,6 @@ driven over ActiveX. The small VIs in [`helpers/`](helpers) do what ActiveX cann
 [MIT](LICENSE) for the code of this project. The bundled software has its own licences, see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-This project is not made, endorsed or supported by NI or Emerson. LabVIEW is a trademark of National Instruments. LabVIEW and
-the FRC add-ons are not in this repository, the setup downloads them from NI under NI's terms.
+This project is not made, endorsed or supported by NI or Emerson. LabVIEW is a trademark of National Instruments. LabVIEW is
+not in this repository, the setup downloads it and the FRC add-ons from NI under NI's terms. Twelve files of one add-on are
+here, see [vendor/README.md](vendor/README.md).

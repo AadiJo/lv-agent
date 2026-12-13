@@ -37,6 +37,10 @@ Ask for all of this in one message:
   as the original. Otherwise `-NoWpilib` and `-NoCompactTerminals` leave them out.
 - "Please save and close LabVIEW", when it is open.
 
+When the check says that another version of `systemcore-deploy` is there, the setup replaces it. Tell the user. The old one
+moves to `%ProgramData%\lv-agent`, and moving that folder back undoes it. If it is newer than NI's release
+v2027.0.0-alpha-8.3, or has the user's own changes, ask first. `-NoWpilib` leaves it as it is.
+
 Other LabVIEW versions stay installed. `lv` uses the LabVIEW that Windows starts for other programs, and the setup makes
 that the newest one.
 
