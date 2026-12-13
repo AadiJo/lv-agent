@@ -1,0 +1,7 @@
+<VI _name="scroll.vi" description="Scrolls the diagram window of a VI.">
+ <Control _name="path" type="path" uid="1" value=""/>
+ <Control _name="origin" type="cluster{int16.Horizontal,int16.Vertical}" uid="2" value="[0,0]"/>
+ <Node _name="Open VI Reference" uid="3" inputs="vi path:1,error in (no error):" outputs="vi reference,error out"/>
+ <Node _name="Property Node" type="{LV.VI}" fields="write+Block Diagram Window\3AOrigin" uid="10" inputs="reference:3.vi reference,error in (no error):3.error out,Block Diagram Window\3AOrigin:2" outputs="reference out:,error out"/>
+ <Indicator _name="error" type="cluster{bool.status,int32.code,string.source}" uid="12" value="[false,0,]" in="10.error out"/>
+</VI>

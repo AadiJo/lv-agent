@@ -166,6 +166,7 @@ class Room:
     walls: tuple | None                             # the box of its structure, None for the whole diagram
     things: list = field(default_factory=list)
     wires: list = field(default_factory=list)       # (Wire, the uids of its ends and of the structures around them)
+    diagram: str = ""                               # the uid of the diagram in the heap
 
 
 def rooms(vi, s, at):
@@ -181,7 +182,7 @@ def rooms(vi, s, at):
         d = heap.home[uid][0].get("uid")
         if d not in out:
             got = at.get(int(holder.get(d, -1)), (0, 0, 0, 0))
-            out[d] = Room(box(*got[:4]) if got[2] else None)
+            out[d] = Room(box(*got[:4]) if got[2] else None, diagram=d)
         return out[d]
 
     for u, e in names.items():
@@ -324,9 +325,11 @@ def outside(vi, uids):
 
 # ---- a picture of one piece ----------------------------------------------------------------------------------------
 
-def show(vi, uid):
-    """Turn every case, sequence and event structure around the element so that its frame is on show, in the file itself.
-    Returns (the element's rectangle, the rectangles of all that the root diagram draws, its wires, is it a structure)."""
+def show(vi, uids):
+    """Turn the case, sequence and event structures around the elements so that their frames are on show, in the file
+    itself. Two elements in different frames of one structure cannot both show: the first one wins.
+    Returns ({uid: (its rectangle, is it a structure)}, the uids that stay hidden, the rectangles of all that the
+    root diagram draws, its wires, the uids of comments that LabVIEW leaves out of a printed picture)."""
     s = scene(vi)
     with tempfile.TemporaryDirectory() as tmp:
         main = lvheap.extract(str(vi), tmp)
@@ -334,29 +337,43 @@ def show(vi, uid):
         tree = ET.parse(path)
         heap = lvkeep.Heap(tree.getroot())
         up = {heap.full[c.get("uid")]: e for e in heap.full.values() for c in _under(e, heap.full)}
-        e = heap.full.get(str(s.terminal.get(str(uid), uid)))
-        while e is not None and e.get("class") != "diag" and e.find("bounds") is None:
-            e = up.get(e)                                     # a tunnel, a shift register: the structure it belongs to
-        if e is None or e.get("class") == "diag" and int(e.get("uid")) == s.diagram:
-            raise ValueError(f"no element {uid} on the diagram. Take the uid from lv read.")
-        target, turned, at = e, False, e
-        while at in up:
-            owner = up[at]
-            frames = owner.find("diagramList")
-            if at.get("class") == "diag" and frames is not None and owner.find("dIdx") is not None:
-                k = [f.get("uid") for f in frames].index(at.get("uid"))
-                turned |= owner.findtext("dIdx") != str(k)
-                owner.find("dIdx").text = str(k)
-            at = owner
-        if turned:
+        found, hidden, front, unprinted = {}, [], {}, []
+        for uid in uids:
+            e = heap.full.get(str(s.terminal.get(str(uid), uid)))
+            while e is not None and e.get("class") != "diag" and e.find("bounds") is None:
+                e = up.get(e)                                 # a tunnel, a shift register: the structure it belongs to
+            if e is None or e.get("class") == "diag" and int(e.get("uid")) == s.diagram:
+                raise ValueError(f"no element {uid} on the diagram. Take the uid from lv read.")
+            target, at, turn = e, e, {}
+            while at in up:
+                owner = up[at]
+                frames = owner.find("diagramList")
+                if at.get("class") == "diag" and frames is not None and owner.find("dIdx") is not None:
+                    turn[owner] = str([f.get("uid") for f in frames].index(at.get("uid")))
+                at = owner
+            if any(front.get(o, k) != k for o, k in turn.items()):
+                hidden.append(uid)
+                continue
+            front |= turn
+            if target.get("class") == "diag":
+                target = up[target]
+            r, (y, x) = tuple(lvkeep.rect(target)), heap.home[target.get("uid")][1]
+            if target.get("class") == "label" and r != _box(r):
+                unprinted.append(uid)                         # a comment with an arrow handle and corners swapped
+                continue
+            found[uid] = (r[0] + y, r[1] + x, r[2] + y, r[3] + x), target.find("diagramList") is not None
+        if any(o.findtext("dIdx") != k for o, k in front.items()):
+            for o, k in front.items():
+                o.find("dIdx").text = k
             tree.write(path, encoding="utf-8", xml_declaration=True)
             lvheap.rebuild(main, str(vi))
-    if target.get("class") == "diag":
-        target = up[target]
-    r, (y, x) = lvkeep.rect(target), heap.home[target.get("uid")][1]
     wires = [int(w.get("uid")) for w in tree.getroot().findall("root/signalList/SL__arrayElement")]
-    box = r[0] + y, r[1] + x, r[2] + y, r[3] + x
-    return box, _drawn(heap, tree.getroot().find("root")), wires, target.find("diagramList") is not None
+    return found, hidden, _drawn(heap, tree.getroot().find("root")), wires, unprinted
+
+
+def _box(r):
+    """LabVIEW leaves some comments with their corners swapped."""
+    return min(r[0], r[2]), min(r[1], r[3]), max(r[0], r[2]), max(r[1], r[3])
 
 
 def _under(e, full):
@@ -377,7 +394,7 @@ def _drawn(heap, root):
         label = e.get("class") == "label"
         if e.find("bounds") is None or label and int(e.findtext("objFlags") or 0) & 8:
             return                                            # a hidden label
-        t, l, b, r = lvkeep.rect(e)
+        t, l, b, r = _box(lvkeep.rect(e)) if label else lvkeep.rect(e)
         if e.get("class") != "sRN":
             y, x = y + t, x + l
             if e.get("class") not in ("attachment", "sequenceFrame"):  # LabVIEW leaves old numbers in these

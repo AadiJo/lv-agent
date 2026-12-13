@@ -1,15 +1,21 @@
 """lv: read, write, check and run LabVIEW VIs from a shell. Nothing stays running.
 
-  lv read  X.vi... [--outline] [--under UID] [-o FILE]   VI -> compact AIXML
+  lv read  X.vi|X.ctl... [--outline] [--under UID] [-o FILE]
+                                                         VI -> compact AIXML; a .ctl -> its type
   lv write X.xml X.vi [Y.xml Y.vi ...] [--replace] [--no-check]
                                                          text -> VI. A new one is laid out, an old one keeps its
-                                                         layout and look; notes tell what is left out or overlaps
+                                                         layout and look; notes tell what is left out or overlaps.
+                                                         Constants and comments go in without a rebuild; a new
+                                                         <FreeLabel comment=".." near="UID"/> lands beside that object
   lv check X.vi|DIR...                                   does LabVIEW accept it, and if not, why
   lv run   X.vi ["control=json" ...] [--seconds N] [--probe UID[.TERMINAL]]... [--png FILE] [--data FILE]
                                                          run it, print indicators, charts and probes as JSON;
                                                          a VI still running after N s (30) is read, then stopped
-  lv see   X.vi [--diagram | --under UID] [-o FILE.png]  picture of the front panel, of the diagram, or of one piece:
-                                                         a structure, a frame (shown even when hidden), a node
+  lv see   X.vi [--diagram | --under UID[,UID...] | --changed [--since REV]] [--mark UID[,UID...]] [-o FILE.png]
+                                                         picture of the front panel, of the diagram, or of the piece
+                                                         that holds these objects: a structure, a frame (shown even
+                                                         when hidden), a node. --mark draws a red box around objects,
+                                                         --changed shows and marks what is new since the last commit
   lv layout X.vi ["OP ..." ...] [-o FILE.png]            where each object and wire is, and what overlaps; or change it:
                                                          "space X,Y DX,DY"   Ctrl+drag, negative closes a gap
                                                          "move UID X,Y"      on the diagram, a control's terminal too
@@ -18,15 +24,17 @@
                                                          "clean"             LabVIEW's Clean Up Diagram
   lv refresh X.vi|DIR... [--discard] | --cache           make the LabVIEW the user has open reload files from disk
   lv find  TEXT...                                       terminals of a node, path and pane of a subVI
+  lv grep  PATTERN [DIR|FILE...] [--files]               the lines of every VI and .ctl of the project that match
   lv diff  A.vi B.vi | [REV:]X.vi                        what changed, one line each; REV is a git commit or branch,
                                                          X.vi alone means since the last commit
   lv merge BASE.vi OURS.vi THEIRS.vi [-o M.vi] | X.vi    three-way merge into OURS, checked by LabVIEW; conflicts are
                                                          listed, not guessed. X.vi alone: the one git has in conflict
 
-read, find and diff never need LabVIEW. The others start it and quit it again; a LabVIEW the user already has open
-is used as it is and is left open.
+read, find, grep and diff never need LabVIEW. The others start it and quit it again; a LabVIEW the user already has
+open is used as it is and is left open, and its windows stay where they are.
 """
 import contextlib
+import copy
 import hashlib
 import io
 import json
@@ -41,6 +49,7 @@ import queue
 import time
 import traceback
 import xml.etree.ElementTree as ET
+import zlib
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -301,12 +310,13 @@ class LabVIEW_:
             time.sleep(0.1)
         self.lock.close()
 
-    def geometry(self, vi, uids):
-        """uid -> (x, y, width, height, joints)"""
+    def geometry(self, vi, uids, place=None):
+        """uid -> (x, y, width, height, joints). `place` is the project that holds the copy to ask, else the VI as it is
+        on its own."""
         helper = _helper("geometry")
 
         def go(app):
-            got = _ask(app, helper, {"path": str(vi), "uids": uids}, "position", "size", "joints")
+            got = _ask(place or app, helper, {"path": str(vi), "uids": uids}, "position", "size", "joints")
             return {u: (*p, *s, [int(n) for n in re.findall(r"<Val>(-?\d+)</Val>", j)]) for u, p, s, j in zip(uids, *got)}
         return self.call(go)
 
@@ -403,25 +413,27 @@ class LabVIEW_:
             return end, got
         return self.call(go, seconds + 60)
 
-    def in_memory(self, vis):
-        """(vi, its reference there, why it must be left alone or "") for each copy of the VIs that LabVIEW has loaded.
-        A VI open from a project is another copy than the one opened on its own."""
+    def in_memory(self, vis, state=True):
+        """(vi, its reference there, why it must be left alone or "", where it is loaded) for each copy of the VIs that
+        LabVIEW has loaded. A VI open from a project is another copy than the one opened on its own, and each copy is
+        asked where it lives. Without `state` nobody asks why, which is faster."""
         want = {}
         for v in vis:
             want.setdefault(v.name.lower(), []).append(v)
         helper, edited, norm = _helper("unsaved"), _helper("edited"), lambda p: os.path.normcase(str(p))
 
         def go(app):
-            unsaved = {norm(p) for p in _ask(app, helper, {}, "unsaved")[0] or ()}
+            unsaved = {norm(p) for p in _ask(app, helper, {}, "unsaved")[0] or ()} if state else set()
 
-            def state(place, ref, v):
+            def why(place, ref, v):
+                if not state:
+                    return ""
                 if ref.ExecState > 1:
                     return "is running"
                 if norm(v) not in unsaved:
                     return ""
                 # a VI that LabVIEW compiled when it loaded it stays on that list, even after a save
-                recompiled = place is app and not _ask(app, edited, {"path": str(v)}, "edited")[0]
-                return "recompiled" if recompiled else "has unsaved changes"
+                return "has unsaved changes" if _ask(place, edited, {"path": str(v)}, "edited")[0] else "recompiled"
             found = []
             for place in (app, *(p.Application for p in app.AllProjects or ())):
                 place._FlagAsMethod("GetVIReference")
@@ -430,31 +442,61 @@ class LabVIEW_:
                         with contextlib.suppress(Fail):  # another file of that name is the one in memory
                             ref = _open(place, v)
                             if norm(ref.Path) == norm(v):
-                                found.append((v, ref, state(place, ref, v)))
+                                found.append((v, ref, why(place, ref, v), place))
             return found
-        return [(v, ref, why if why != "recompiled" else "has unsaved changes" if self._moved(v) else "") for v, ref, why in self.call(go)]
+        return [(v, ref, why if why != "recompiled" else "has unsaved changes" if self._moved(v, place) else "", place)
+                for v, ref, why, place in self.call(go)]
 
-    def _moved(self, vi):
-        """Is an object or wire of the VI in memory elsewhere than in its file? LabVIEW does not count a move by a script
-        as an edit, so this looks for itself."""
+    def _moved(self, vi, place):
+        """Is an object or wire of the copy in memory elsewhere than in its file? LabVIEW does not count a move by a
+        script as an edit, so this looks for itself."""
         copy = vi.with_name(f"{vi.stem}.lv-saved.vi")
         try:
             shutil.copyfile(vi, copy)
             s, at = _layout(self, copy)
-            return self.geometry(vi, list(at)) != at
+            return self.geometry(vi, list(at), place) != at
         finally:
             self.call(lambda app: None)  # LabVIEW has let go of the copy
             _drop(copy)
 
     def reload(self, found):
+        """Make LabVIEW read these copies from disk again. A reload puts the windows where the file says: `pin` makes
+        the file say where they are, and what still moved is put back here."""
+        window, scroll = _helper("window"), _helper("scroll")
+
         def go(app):
-            # twice: the first load compiles, which LabVIEW counts as an unsaved change, the second takes it from the cache
-            for v, ref, _ in found * 2:
-                try:
-                    ref.Revert()
-                except Exception as e:
-                    raise Fail(f"LabVIEW did not reload {v.name}: {_why(e)}") from None
+            for v, ref, _, place in found:
+                with _windows_kept(place, ref, v, window, scroll):
+                    try:
+                        # twice: the first load compiles, which LabVIEW counts as an unsaved change, the second takes it
+                        # from the cache
+                        ref.Revert()
+                        ref.Revert()
+                    except Exception as e:
+                        raise Fail(f"LabVIEW did not reload {v.name}: {_why(e)}") from None
         self.call(go)
+
+    def pin(self, draft, found):
+        """Give a draft the window place, size and scroll position of the copy that the user has open, so that the
+        reload moves nothing on the screen. LabVIEW writes these into a copy of what it has in memory, and the draft
+        takes them from there. A draft that cannot take them stays as it is."""
+        live, pinned = (draft.with_name(f"{draft.stem.removesuffix('.lv-draft')}.lv-{n}.vi") for n in ("live", "pinned"))
+
+        def save(app):
+            for _, ref, _, _ in found:
+                if _shown(ref):
+                    ref._FlagAsMethod("SaveInstrument")
+                    ref.SaveInstrument(str(live), True, False)  # a copy: the VI in memory keeps its file and its state
+                    return True
+        try:
+            if self.call(save) and _windows_from(live, draft, pinned) and self.errors(pinned) == self.errors(draft):
+                os.replace(pinned, draft)
+        except Exception:
+            pass
+        finally:
+            self.call(lambda app: None)  # LabVIEW has let go of the copies
+            _drop(live)
+            _drop(pinned)
 
 
 def _helper(name, **places):
@@ -476,6 +518,88 @@ def _ask(app, helper, inputs, *outputs):
         h.SetControlValue(k, x)
     h.Run(False)
     return [h.GetControlValue(k) for k in outputs]
+
+
+def _shown(ref):
+    """The handles of the VI's windows that are on the screen: panel, diagram."""
+    import ctypes
+    with contextlib.suppress(Exception):  # a VI without a window has no handles to give
+        return [h for h in (ref._FPWinOSWindow, ref._BDWinOSWindow) if h and ctypes.windll.user32.IsWindowVisible(ctypes.c_void_p(h))]
+    return []
+
+
+def _windows_from(live, draft, to):
+    """Write `draft` to `to` with what `live` says of its windows: where the panel and the diagram are on the screen,
+    their size, how far they are scrolled, the scroll bars. False when the file cannot be written."""
+    import lvheap
+    import worker
+    lvheap.run_pylabview = worker._inproc_pylabview
+
+    def take(ours, theirs, tags, before):
+        for tag in tags:
+            x, y = ours.find(tag), theirs.find(tag)
+            if x is not None and y is not None:
+                x.text = y.text
+            elif y is not None:
+                ours.insert(list(ours).index(ours.find(before)), copy.deepcopy(y))
+            elif x is not None:
+                ours.remove(x)
+    with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+        main, other = lvheap.extract(str(draft), a), lvheap.extract(str(live), b)
+        for heap in ("_BDHb.xml", "_FPHb.xml"):
+            tree, theirs = ET.parse(main[:-4] + heap), ET.parse(other[:-4] + heap).getroot()
+            ours = tree.getroot()
+            take(ours, theirs, ("winFlags", "pBounds", "origin"), "instrStyle")
+            p, q = (r.find("root/paneHierarchy") for r in (ours, theirs))
+            if p is not None and q is not None and p.get("class") == q.get("class") == "pane":
+                take(p, q, ("bounds", "paneFlags", "origin"), "docBounds")
+                was = {e.findtext("partID"): e for e in q.find("partsList")}
+                for e in p.find("partsList"):  # the content and the scroll bars, which follow the size of the window
+                    if e.findtext("partID") in ("28", "38", "39", "44") and (w := was.get(e.findtext("partID"))) is not None:
+                        take(e, w, ("objFlags", "bounds"), "partID")
+            tree.write(main[:-4] + heap, encoding="utf-8", xml_declaration=True)
+        try:
+            lvheap.rebuild(main, str(to))
+        except RuntimeError:  # pylabview cannot repack every VI it can unpack
+            return False
+    _new_size(to)
+    return True
+
+
+@contextlib.contextmanager
+def _windows_kept(place, ref, vi, window, scroll):
+    """While LabVIEW reloads a VI: put its panel and diagram windows back at the place, size and scroll position the
+    user gave them, when the reload took other ones from the file. `window` and `scroll` are the helpers that read and
+    set where the diagram is scrolled to."""
+    import ctypes
+    from ctypes import wintypes
+    user = ctypes.windll.user32
+
+    class Placement(ctypes.Structure):
+        _fields_ = [("length", wintypes.UINT), ("flags", wintypes.UINT), ("show", wintypes.UINT),
+                    ("min", wintypes.POINT), ("max", wintypes.POINT), ("normal", wintypes.RECT)]
+
+    def placed(h):
+        p = Placement(length=ctypes.sizeof(Placement))
+        user.GetWindowPlacement(wintypes.HWND(h), ctypes.byref(p))
+        return p
+    was = [(h, placed(h)) for h in _shown(ref)]
+    if not was:
+        yield
+        return
+    panel_at, diagram_at = ref.FPWinOrigin, _ask(place, window, {"path": str(vi)}, "origin")[0]
+    try:
+        yield
+    finally:
+        for h, p in was:
+            if bytes(placed(h)) != bytes(p):
+                p.show = {1: 4, 2: 7}.get(p.show, p.show)     # as it was shown, without making it the active window
+                user.SetWindowPlacement(wintypes.HWND(h), ctypes.byref(p))
+        with contextlib.suppress(Exception):
+            if ref.FPWinOrigin != panel_at:
+                ref.FPWinOrigin = panel_at
+            if _ask(place, window, {"path": str(vi)}, "origin")[0] != diagram_at:
+                _ask(place, scroll, {"path": str(vi), "origin": _variants(list(diagram_at))}, "error")
 
 
 @contextlib.contextmanager
@@ -637,9 +761,28 @@ def outline(root):
     return "\n".join(lines)
 
 
+def _ctl_text(ctl):
+    """A type definition as text: the type that its users get."""
+    import lvheap
+    import vi2aixml
+    import worker
+    lvheap.run_pylabview = worker._inproc_pylabview
+    if not ctl.is_file():
+        raise Fail(f"no such file: {ctl}")
+    tree, _, why = vi2aixml._ctl_typedef(str(ctl))
+    if tree is None or not (kind := vi2aixml.aixml_type(tree)):
+        raise Fail(f"cannot read {ctl.name}: {why or 'it is a custom control and no type definition, it gives its users no type'}")
+    return f'<Typedef _name="{escape(ctl.name, {chr(34): "&quot;"})}" type="{escape(kind, {chr(34): "&quot;"})}"/>\n'
+
+
+def _text(p):
+    """What an agent reads of a file: a VI as compact AIXML, a .ctl as the type it defines."""
+    return _ctl_text(p) if p.suffix.lower() == ".ctl" else to_compact(read_full(p), p)
+
+
 def cmd_read(paths, opt):
     for p in map(win, paths):
-        text = to_compact(read_full(p), p)
+        text = _text(p)
         root = ET.fromstring(text)
         if opt.get("-o"):
             win(opt["-o"]).write_text(text, encoding="utf8")
@@ -721,6 +864,224 @@ def patch_constants(vi, changed, new_xml, out):
     return all(values.get(c.get("uid")) == full[c.get("uid")].get("value") for c in changed)
 
 
+NEAR = re.compile(r'(<FreeLabel\b[^>]*?)\s+near="[^"]*"')
+
+
+def _numbered(text):
+    """Give each comment without a uid one that is free: the checks after a rebuild find an object by its uid."""
+    top = max([int(u) for u in re.findall(r'\buid="(\d+)"', text)] + [0])
+    count = iter(range(top + 1, top + 1 + text.count("<FreeLabel")))
+    return re.sub(r"<FreeLabel\b(?![^>]*\buid=)", lambda m: f'<FreeLabel uid="{next(count)}"', text)
+
+
+def _comments(text):
+    """(the document without its comments, the comments). Each comment has its uid_parent."""
+    root = ET.fromstring(lvtext.PI.sub("", text).strip())
+    found = [(p, e) for p in root.iter() for e in p.findall("FreeLabel")]
+    for p, e in found:
+        p.remove(e)
+    return ET.tostring(root, encoding="unicode"), [e for _, e in found]
+
+
+def _only_comments(old, new):
+    """(constants with a new value, comments added, comments with new words, uids of comments removed) when the edit
+    is nothing but that. None otherwise, and for a comment with an arrow that comes, goes or moves."""
+    (a, was), (b, now) = _comments(old), _comments(new)
+    constants = _only_constants(a, b)
+    if constants is None:
+        return None
+    was, added, reworded = {e.get("uid"): e for e in was}, [], []
+    for e in now:
+        o = was.pop(e.get("uid"), None)
+        if o is None:
+            if e.get("about"):
+                return None
+            added.append(e)
+        elif e.get("near") is None and (o.get("uid_parent"), o.get("about")) != (e.get("uid_parent"), e.get("about")):
+            return None
+        elif o.get("comment") != e.get("comment"):
+            reworded.append(e)
+    if any(o.get("about") for o in was.values()):
+        return None
+    return constants, added, reworded, list(was)
+
+
+def _comment_size(comment):
+    """(height, width) of the box LabVIEW needs for the text: it does not grow a box that is too small."""
+    import aixml2vi
+    lines = aixml2vi.unescape(comment or "").split("\n")
+    return 16 * len(lines) + 2, 6 * max(len(l) for l in lines) + 10
+
+
+def _spots(lv, vi, added):
+    """Where each new comment goes: [(element, uid of its diagram in the heap, (top, left) in that diagram, x, y on
+    the whole diagram, what it is beside, a note or None)]. One with near="UID" goes to the nearest free spot beside
+    that object, in the diagram of that object; when that is a frame too small for it, beside the structure. One
+    without goes above all the code, or in a structure to the first free spot.
+    None when a diagram is empty or has no room: the caller then rebuilds, and that grows the structure."""
+    import lvlayout
+    from collections import Counter
+    s, at = _layout(lv, vi)
+    heap = lvlayout._heap(vi)
+    known = lambda u: heap.full.get(str(s.terminal.get(u, u)))
+    rooms = {r.diagram: r for r in lvlayout.rooms(vi, s, at)}
+    holder = {d.get("uid"): e.get("uid") for e in heap.full.values() for d in e.findall("diagramList/*")}
+    thing = lambda d, u: next((t[2] for t in rooms[d].things if t[0] == u), None) if d in rooms else None
+    busy, start, out = {}, {}, []
+    for el in added:
+        if not (el.get("comment") or "").strip():
+            raise Fail("a FreeLabel needs a comment=")
+        near, parent, anchor, note = el.get("near"), heap.full.get(el.get("uid_parent")), None, None
+        if near:
+            if known(near) is None or heap.home.get(known(near).get("uid"), (None,))[0] is None:
+                raise Fail(f'near="{near}": no element {near} on the diagram. Take the uid from lv read.')
+            d = heap.home[known(near).get("uid")][0].get("uid")
+            anchor = thing(d, near)
+            if not anchor:
+                raise Fail(f'near="{near}": #{near} is a tunnel or a frame. Name a node, a constant, a terminal or a whole structure.')
+        elif el.get("uid_parent") == "root":
+            d = str(s.diagram)
+        elif parent is not None and parent.get("class") == "diag":
+            d = parent.get("uid")
+        elif parent is not None and len(parent.findall("diagramList/*")) == 1:
+            d = parent.find("diagramList/*").get("uid")
+        else:
+            raise Fail("a FreeLabel goes at the top level, in a loop, or in one frame of a case, event or sequence structure")
+        h, w = _comment_size(el.get("comment"))
+        while True:
+            room = rooms.get(d)
+            if not room:
+                return None
+            if d not in busy:
+                busy[d] = [t[2] for t in room.things] + [p for wire, _ in room.wires for p in lvlayout._pieces(at[wire.uid][4])]
+                # LabVIEW's pixels count from elsewhere than the heap's: an object that has both says by how much
+                both = [known(u) for u, name, _ in room.things if not name.startswith("the label of")]
+                start[d] = Counter((at[int(o.get("uid"))][1] - lvkeep.rect(o)[0], at[int(o.get("uid"))][0] - lvkeep.rect(o)[1])
+                                   for o in both).most_common(1)[0][0]
+            inside = lambda y, x: not room.walls or (room.walls[0] + 24 <= y and room.walls[1] + 12 <= x
+                                                    and y + h <= room.walls[2] - 12 and x + w <= room.walls[3] - 12)
+            free = lambda y, x: not any(lvkeep.hits((y, x, y + h, x + w), b, 4) for b in busy[d])
+            if anchor:
+                t, l, b, r = anchor
+                steps = range(0, 246, 6)
+                ys = sorted({v for k in steps for v in (t - h - 8 - k, b + 8 + k, t + k, t - k)})
+                xs = sorted({v for k in steps for v in (l - w - 8 - k, r + 8 + k, l + k, l - k)})
+
+                def far(p):                                   # the gap to the object, then how far out of line with it
+                    dy, dx = max(t - p[0] - h, p[0] - b, 0), max(l - p[1] - w, p[1] - r, 0)
+                    return dy + dx + (abs(p[1] - l) if dx == 0 else abs(p[0] - t)) / 2 + (p[0] > t)
+                spots = sorted(((y, x) for y in ys for x in xs if inside(y, x) and not lvkeep.hits((y, x, y + h, x + w), anchor, 8)), key=far)
+                spot = next((p for p in spots if free(*p)), None)
+                if not spots and d in holder and thing(heap.home[holder[d]][0].get("uid"), holder[d]):
+                    note = f"the frame of #{el.get('near')} is too small for the comment, it is beside structure #{holder[d]}"
+                    near, d = holder[d], heap.home[holder[d]][0].get("uid")
+                    anchor = thing(d, near)
+                    continue
+                if not spot and spots:
+                    spot, note = spots[0], f"no free spot within 240 px of #{near}: the comment lies on something. lv layout moves it."
+            elif room.walls:
+                spot = next(((y, x) for y in range(room.walls[0] + 24, room.walls[2], 6) for x in range(room.walls[1] + 12, room.walls[3], 6)
+                             if inside(y, x) and free(y, x)), None)
+            else:
+                spot = min(b[0] for b in busy[d]) - h - 12, min(b[1] for b in busy[d])
+            break
+        if not spot:
+            return None
+        busy[d].append((*spot, spot[0] + h, spot[1] + w))
+        out.append((el, d, (spot[0] - start[d][0], spot[1] - start[d][1]), spot[1], spot[0], near, note))
+    return out
+
+
+def patch_comments(lv, vi, added, reworded, removed, out):
+    """Add, reword and remove diagram comments in a copy of the VI and touch nothing else, so the layout stays as
+    drawn. Returns (what it did, notes), or None when it cannot."""
+    import aixml2vi
+    import lvheap
+    import worker
+    lvheap.run_pylabview = worker._inproc_pylabview
+    spots = _spots(lv, vi, added) if added else []
+    if spots is None:
+        return None
+    did, notes, want = [], [n for *_, n in spots if n], {}
+    with tempfile.TemporaryDirectory() as tmp:
+        main = lvheap.extract(str(vi), tmp)
+        path = main[:-4] + "_BDHb.xml"
+        tree = ET.parse(path)
+        heap = lvkeep.Heap(tree.getroot())
+        plane = {c: z for z in tree.getroot().iter("zPlaneList") for c in z}
+        uid = max(int(u) for f in (path, main[:-4] + "_FPHb.xml") for u in re.findall(r'\buid="(\d+)"', Path(f).read_text(encoding="utf8", errors="replace")))
+        text = lambda e: '"%s"' % lvheap.lv_text(aixml2vi.unescape(e.get("comment")))
+        for e in reworded:
+            lab = heap.full.get(e.get("uid"))
+            if lab is None or lab.find("textRec/text") is None or lab.find("bounds") is None:
+                return None
+            t, l, b, r = lvkeep.rect(lab)
+            lab.find("textRec/text").text = text(e)
+            if b > t and r > l:                               # any other box LabVIEW sizes to its text when it loads
+                h, w = _comment_size(e.get("comment"))
+                lvkeep.put(lab, (t, l, t + h, l + w))
+            want[e.get("uid")] = e.get("comment")
+        for u in removed:
+            lab = heap.full.get(u)
+            if lab is None or lab not in plane or lab.find("attachment") is not None:
+                return None
+            plane[lab].remove(lab)
+            plane[lab].set("elements", str(len(plane[lab])))
+            want[u] = None
+        for e, d, (top, left), x, y, near, _ in spots:
+            z = heap.full[d].find("zPlaneList")
+            if z is None:
+                return None
+            uid += 1
+            h, w = _comment_size(e.get("comment"))
+            lab = ET.Element("SL__arrayElement", {"class": "label", "uid": str(uid)})
+            ET.SubElement(lab, "objFlags").text = aixml2vi.Composer.LABEL_FLAGS
+            ET.SubElement(lab, "howGrow").text = "240"
+            ET.SubElement(lab, "bounds").text = lvheap.fmt_bounds((top, left, top + h, left + w))
+            ET.SubElement(ET.SubElement(lab, "image", {"class": "Image"}), "ImageResID").text = "-619"
+            ET.SubElement(lab, "bgColor").text = aixml2vi.Composer.LABEL_COLOUR
+            rec = ET.SubElement(lab, "textRec", {"class": "textHair"})
+            ET.SubElement(rec, "mode").text = aixml2vi.Composer.LABEL_MODE
+            ET.SubElement(rec, "text").text = text(e)
+            ET.SubElement(rec, "bgColor").text = aixml2vi.Composer.LABEL_COLOUR
+            z.insert(0, lab)                                  # z-order runs newest first
+            z.set("elements", str(len(z)))
+            want[str(uid)] = e.get("comment")
+            did.append(f"comment #{uid} added" + (f" near #{near}" if near else "") + f" at {x},{y}")
+        tree.write(path, encoding="utf-8", xml_declaration=True)
+        try:
+            lvheap.rebuild(main, str(out))
+        except RuntimeError:                                  # pylabview cannot repack every VI it can unpack
+            out.unlink(missing_ok=True)
+            return None
+    got = {e.get("uid"): e.get("comment") for e in _comments(read_full(out))[1]}
+    if any(got.get(u) != c for u, c in want.items()):
+        out.unlink(missing_ok=True)
+        return None
+    _new_size(out)
+    did += [f"{len(n)} comment(s) {what}" for n, what in ((reworded, "reworded"), (removed, "removed")) if n]
+    return ", ".join(did), notes
+
+
+def _in_place(lv, v, edit, new, draft):
+    """Make the draft from the VI with nothing but the changed constants and comments patched in. Returns (what was
+    done, notes), or None when that cannot be done: the caller then rebuilds the diagram."""
+    changed, *comments = edit
+    did, notes, with_comments = [], [], draft.with_name(f"{v.stem}.lv-draft3.vi")
+    if changed:
+        if not patch_constants(v, changed, new, draft):
+            return None
+        did.append(f"{len(changed)} constant(s) changed")
+    if any(comments):
+        done = lv and patch_comments(lv, draft if changed else v, *comments, with_comments)
+        if not done:
+            _drop(draft)
+            return None
+        os.replace(with_comments, draft)
+        did, notes = did + [done[0]], done[1]
+    return ", ".join(did) + " in place, layout kept", notes
+
+
 def _trailers(old_xml, new_xml):
     """The settings AIXML has no element for (reentrancy, window, pane pattern, link paths), from the VI replaced."""
     uids = set(_elements(ET.fromstring(new_xml)))
@@ -777,7 +1138,9 @@ def _is_global(vi):
 def _swap(lv, draft, v):
     """Put the draft in place. When that breaks a VI that calls this one, put the old file back."""
     callers = [c for c in _callers(v) if lv.errors(c) is None]
-    reload = lambda: lv.before and lv.reload(lv.in_memory([v]))
+    found = lv.in_memory([v], state=False) if lv.before else []
+    reload = lambda: lv.reload(found)
+    lv.pin(draft, found)
     old = v.with_name(f"{v.stem}.lv-old")
     os.replace(v, old)
     try:
@@ -796,9 +1159,12 @@ def _swap(lv, draft, v):
 
 def _put(lv, draft, v):
     """Put a draft with the same code in place."""
+    found = lv.in_memory([v], state=False) if lv and lv.before else []
+    if found:
+        lv.pin(draft, found)
     os.replace(draft, v)
-    if lv and lv.before:
-        lv.reload(lv.in_memory([v]))
+    if found:
+        lv.reload(found)
         lv.call(lambda app: _open(app, v).ExecState and None)  # compiled now, else it has unsaved changes when the user opens it
 
 
@@ -815,18 +1181,19 @@ def cmd_write(paths, opt):
             t = time.perf_counter()
             draft = v.with_name(f"{v.stem}.lv-draft.vi")
             try:
-                new = from_compact(x.read_text(encoding="utf8"), v)
+                asked = from_compact(x.read_text(encoding="utf8"), v)
+                new = _numbered(NEAR.sub(r"\1", asked))       # near= is for a comment that goes in without a rebuild
                 how, swap, notes = "new", False, []
                 if v.exists():
                     if lv:
                         lv.busy(v)
                     old = read_full(v)
-                    changed = _only_constants(old, new)
-                    if changed == []:
+                    edit = _only_comments(old, asked)
+                    if edit and not any(edit):
                         print(f"{v.name}: no change")
                         continue
-                    if changed and patch_constants(v, changed, new, draft):
-                        how = f"{len(changed)} constant(s) changed in place, layout kept"
+                    if done := edit and _in_place(lv, v, edit, new, draft):
+                        how, notes = done
                     elif _is_global(v):
                         raise Fail("a global VI cannot be rebuilt, its users would lose their links. Change it in LabVIEW.")
                     else:
@@ -1171,25 +1538,43 @@ def cmd_run(args, opt):
 
 def cmd_see(paths, opt):
     if len(paths) != 1:
-        raise Fail("usage: lv see X.vi [--diagram | --under UID] [-o FILE.png]")
-    vi, uid = win(paths[0]), opt.get("--under")
-    what = "diagram" if opt.get("--diagram") or uid else "panel"
-    to = win(opt["-o"]) if "-o" in opt else CACHE / "see" / f"{vi.stem}.{uid or what}.png"
-    if uid:
-        return _see_piece(vi, uid, to)
+        raise Fail("usage: lv see X.vi [--diagram | --under UID[,UID...] | --changed [--since REV]] [--mark UID[,UID...]] [-o FILE.png]")
+    vi = win(paths[0])
+    uids, marks = ([u for u in (opt.get(k) or "").split(",") if u] for k in ("--under", "--mark"))
+    if opt.get("--changed") or "--since" in opt:
+        import lvmerge
+        with _versions(f"{opt.get('--since', 'HEAD')}:{paths[0]}") as (old,):
+            marks, gone = lvmerge.changed(read_full(old), read_full(vi))
+        if gone:
+            print(f"note: {gone} object(s) are gone, a picture cannot show that. lv diff lists them.")
+        if not marks:
+            print("nothing on the diagram is new or different" + ("" if gone else ": no picture"))
+            return 0 if gone else 1
+        uids = marks
+    what = "diagram" if opt.get("--diagram") or uids or marks else "panel"
+    name = "changed" if uids and uids == marks else "-".join(uids or marks)[:40] or what
+    to = win(opt["-o"]).resolve() if "-o" in opt else CACHE / "see" / f"{vi.stem}.{name}.png"
+    if uids or marks:
+        return _see_piece(vi, uids, marks, to)
     with LabVIEW_() as lv:
         lv.see(vi, **{what: to})
     print(to)
 
 
-def _see_piece(vi, uid, to):
-    """Picture a copy of the VI that has the wanted frames on show, and cut the piece out."""
+def _see_piece(vi, uids, marks, to):
+    """Picture a copy of the VI that has the wanted frames on show, cut out the piece that holds `uids` (all of it when
+    there are none) and draw a red box around each of `marks`."""
     import lvlayout
-    from PIL import Image
+    from PIL import Image, ImageDraw, ImageOps
     copy = vi.with_name(f"{vi.stem}.lv-see.vi")
     try:
         shutil.copyfile(vi, copy)
-        box, drawn, wires, structure = lvlayout.show(copy, uid)
+        found, hidden, drawn, wires, unprinted = lvlayout.show(copy, list(dict.fromkeys([*uids, *marks])))
+        if unprinted:
+            print(f"note: LabVIEW leaves these comments out of a printed picture: {', '.join('#' + u for u in unprinted)}. lv read shows their words.")
+        if not found:
+            print("no picture: nothing that was asked for can be shown")
+            return 1
         _new_size(copy)
         with LabVIEW_() as lv:
             lv.see(copy, diagram=to)
@@ -1198,16 +1583,39 @@ def _see_piece(vi, uid, to):
     finally:
         _drop(copy)
     # the picture starts where the first object or wire does, a wire is drawn with 3 px around it
-    top = min([r[0] for r in drawn] + [y - 3 for j in joints for y in j[1::8]])
-    left = min([r[1] for r in drawn] + [x - 3 for j in joints for x in j[0::8]])
-    edge = 12 if structure else 90
+    rim = 6 if marks else 0                                   # room for the box around an object at the edge
+    top = min([r[0] for r in drawn] + [y - 3 for j in joints for y in j[1::8]]) - rim
+    left = min([r[1] for r in drawn] + [x - 3 for j in joints for x in j[0::8]]) - rim
     with Image.open(to) as im:
-        crop = (max(0, box[1] - left - edge), max(0, box[0] - top - edge), min(im.width, box[3] - left + edge), min(im.height, box[2] - top + edge))
-        if crop[0] >= crop[2] or crop[1] >= crop[3]:
+        im = ImageOps.expand(im.convert("RGB"), rim, "white")
+        pen = ImageDraw.Draw(im)
+        for u in marks:
+            if u in found:
+                (t, l, b, r), _ = found[u]
+                pen.rectangle((l - left - 4, t - top - 4, r - left + 3, b - top + 3), outline=(255, 0, 0), width=2)
+        # around a structure a little, around a small object enough to see what it is wired to
+        edges = [(box, 12 if structure else 90) for u, (box, structure) in found.items() if u in uids]
+        crop = (max(0, min(b[1] - e for b, e in edges) - left), max(0, min(b[0] - e for b, e in edges) - top),
+                min(im.width, max(b[3] + e for b, e in edges) - left), min(im.height, max(b[2] + e for b, e in edges) - top)) if edges else None
+        if crop and crop[0] < crop[2] and crop[1] < crop[3]:
+            # an object that the edge would cut a little off comes in whole
+            box = (crop[1] + top, crop[0] + left, crop[3] + top, crop[2] + left)
+            cut = [r for r in drawn if lvkeep.hits(r, box) and max(box[0] - r[0], box[1] - r[1], r[2] - box[2], r[3] - box[3]) <= 48]
+            crop = (max(0, min([crop[0]] + [r[1] - left - 6 for r in cut])), max(0, min([crop[1]] + [r[0] - top - 6 for r in cut])),
+                    min(im.width, max([crop[2]] + [r[3] - left + 6 for r in cut])), min(im.height, max([crop[3]] + [r[2] - top + 6 for r in cut])))
+        if crop and (crop[0] >= crop[2] or crop[1] >= crop[3]):
             print("note: the piece was not found in the picture, this is the whole diagram")
-        else:
-            im.crop(crop).save(to)
-    print(to)
+        elif crop:
+            im = im.crop(crop)
+            marks = [u for u in marks if u in found and lvkeep.hits(found[u][0], (crop[1] + top, crop[0] + left, crop[3] + top, crop[2] + left))]
+        im.save(to)
+        size = im.size
+    if hidden:
+        print(f"note: not in this picture, they lie in another frame of a structure: {', '.join('#' + u for u in hidden)}. Take a picture of each: lv see {vi.name} --under UID --mark UID")
+    shown = [u for u in marks if u in found]
+    if shown and max(size) > 1400:
+        print(f"note: the picture is {size[0]}x{size[1]} px and the marked objects are small in it. For a close look take one picture per object: lv see {vi.name} --under UID --mark UID")
+    print(to, f"({size[0]}x{size[1]} px" + (f", red box around {', '.join('#' + u for u in shown)})" if shown else ")"))
 
 
 def cmd_refresh(paths, opt):
@@ -1291,6 +1699,103 @@ def cmd_find(words, opt):
             print(f"  and {len(hits) - 8} more subVIs")
         if not rows and not hits:
             print(f"nothing called '{w}'")
+
+
+def _project(start):
+    """The folder with the .lvproj that `start` is in, else `start` itself."""
+    return next((d for d in (start, *start.parents) if any(d.glob("*.lvproj"))), start)
+
+
+def _texts(files):
+    """path -> its text, "" for a file that cannot be read. Texts are kept per project until the file changes; a first
+    pass over a large project reads in several processes."""
+    files = list(files)
+    if not files:
+        return {}
+    root = _project(Path(os.path.commonpath([f.parent for f in files])))
+    # a VI's text holds the types of the typedefs it uses, and its form is the engine's
+    stamp = hashlib.sha1(repr(sorted((str(f), f.stat().st_size, f.stat().st_mtime_ns)
+                                     for f in [*root.rglob("*.ctl"), HERE / "lvtext.py", ENGINE / "vi2aixml.py"])).encode()).hexdigest()
+    store = CACHE / "texts" / (hashlib.sha1(os.path.normcase(str(root)).encode()).hexdigest()[:16] + ".z")
+    kept = {}
+    with contextlib.suppress(Exception):
+        kept = json.loads(zlib.decompress(store.read_bytes()))
+        kept = kept["texts"] if kept["stamp"] == stamp else {}
+    key = lambda f: f"{f.stat().st_size} {f.stat().st_mtime_ns}"
+    todo = [f for f in files if kept.get(str(f), [None])[0] != key(f)]
+    if todo:
+        got = {}
+        if len(todo) < 24:
+            for f in todo:
+                with contextlib.suppress(Fail):
+                    got[str(f)] = _text(f)
+        else:
+            with tempfile.TemporaryDirectory() as tmp:
+                n = min(16, max(1, (os.cpu_count() or 4) - 2), len(todo) // 8)
+                jobs = []
+                for i in range(n):
+                    lst, out = Path(tmp) / f"{i}.txt", Path(tmp) / f"{i}.json"
+                    lst.write_text("\n".join(map(str, todo[i::n])), encoding="utf8")
+                    jobs.append((out, subprocess.Popen([sys.executable, str(HERE / "lv.py"), "_texts", str(lst), str(out)],
+                                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)))
+                for out, job in jobs:
+                    job.wait()
+                    with contextlib.suppress(Exception):
+                        got |= json.loads(out.read_text(encoding="utf8"))
+        for f in todo:
+            kept[str(f)] = [key(f), got.get(str(f), "")]
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_bytes(zlib.compress(json.dumps({"stamp": stamp, "texts": kept}).encode(), 1))
+    return {f: kept[str(f)][1] for f in files}
+
+
+def cmd__texts(args, opt):
+    """For _texts, in a process of its own: read the files that LIST names into OUT."""
+    got = {}
+    for f in Path(args[0]).read_text(encoding="utf8").splitlines():
+        with contextlib.suppress(Exception):
+            got[f] = _text(Path(f))
+    Path(args[1]).write_text(json.dumps(got), encoding="utf8")
+
+
+def cmd_grep(args, opt):
+    if not args:
+        raise Fail("usage: lv grep PATTERN [DIR|FILE...] [--files]")
+    t = time.perf_counter()
+    try:
+        pattern = re.compile(args[0], re.I)
+    except re.error:
+        pattern = re.compile(re.escape(args[0]), re.I)
+    here = Path.cwd()
+    files = []
+    for p in map(win, args[1:]) if args[1:] else [_project(here)]:
+        if not p.exists():
+            raise Fail(f"no such file: {p}")
+        files += [p] if p.is_file() else sorted(f for f in p.rglob("*") if f.suffix.lower() in (".vi", ".ctl")
+                                                 and ".lv-" not in f.name and ".git" not in f.parts)
+    texts = _texts(files)
+    shown, hits, lines = 0, 0, 0
+    for f in files:
+        found = [(l.strip(), m) for l in texts[f].splitlines() if (m := pattern.search(l.strip()))]
+        if not found:
+            continue
+        hits, lines = hits + 1, lines + len(found)
+        name = os.path.relpath(f, here) if f.is_relative_to(here) else str(f)
+        if opt.get("--files") or shown > 150:
+            print(f"{name}  ({len(found)})")
+            continue
+        print(name)
+        for l, m in found[:10]:
+            # a long line: its start, which names the element, and the text around the hit
+            print("  " + (l if len(l) <= 300 else l[:300] + " ..." if m.end() <= 300 else
+                          f"{l[:160]} ... {l[max(160, m.start() - 60):m.end() + 60]} ..."))
+        if len(found) > 10:
+            print(f"  and {len(found) - 10} more lines")
+        shown += min(len(found), 10) + 1
+    unread = [f.name for f in files if not texts[f]]
+    print(f"{lines} line(s) in {hits} of {len(files)} file(s), {time.perf_counter() - t:.1f} s"
+          + (f"; not readable: {', '.join(unread[:5])}{f' and {len(unread) - 5} more' if len(unread) > 5 else ''}" if unread else ""))
+    return 0 if hits else 1
 
 
 def _rev(name):
@@ -1386,7 +1891,7 @@ def main(argv):
     opt, args, rest = {}, [], argv[1:]
     while rest:
         a = rest.pop(0)
-        if a in ("-o", "--under", "--seconds", "--png", "--data", "--probe"):
+        if a in ("-o", "--under", "--mark", "--since", "--seconds", "--png", "--data", "--probe"):
             if not rest:
                 print(f"{a} needs a value")
                 return 2

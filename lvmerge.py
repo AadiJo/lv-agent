@@ -333,6 +333,15 @@ def changes(a, b):
     return out
 
 
+def changed(a, b):
+    """(the uids in version b of what is new or different there, how many objects of version a are gone)"""
+    a, b = Doc(a), Doc(b)
+    align(b, a)
+    copies = lambda e, d: e.tag == "Tunnel" and d.up[e.get("uid")].tag in FRAME and not any(r for _, r in reads(e))
+    new = [u for u, e in b.el.items() if e.tag != "VI" and not copies(e, b) and (u not in a.el or fields(a.el[u], a) != fields(e, b))]
+    return new, sum(u not in b.el and not copies(e, a) for u, e in a.el.items())
+
+
 def _wired(e, doc, was):
     d = fields(e, doc)
     said = [f"{_label(k)} <- {_say(k, v, doc, was)}" for k, v in d.items() if k[0] == "wire" and v]
