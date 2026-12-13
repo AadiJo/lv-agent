@@ -3234,7 +3234,7 @@ class Reader:
                     # a CONCATENATING output: no inner DCO, TunnelType 02 (the composer's own
                     # finding, NI's TDMS example) - read as indexing it broke t117's round trip
                     tun.set("mode", "concat")
-                elif d.find("innerLpTunDCO") is not None or tt:
+                elif tt:  # lv-agent patch 9: an inner DCO alone is a plain tunnel
                     tun.set("mode", "index")
                 self.term_owner[term.get("uid")] = (tun, "value", not out)
                 for t in inner_terms.get(d.get("uid"), []):

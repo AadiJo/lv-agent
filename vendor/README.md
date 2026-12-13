@@ -11,6 +11,8 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
 4. A chart's `History Data` gets the strict type that LabVIEW writes; without it LabVIEW called the VI broken.
 5. `move_obj` takes a graph's legend along when the graph moves.
 6. `docs/aixml-reference.md` has a row for `Format Into String`.
+9. `vi2aixml.py` calls a loop tunnel indexing by its `TunnelType` only. An inner DCO alone is a plain tunnel: all 94 cases in
+   222 VIs had a scalar source.
 11. `lvheap.rebuild` leaves out the compiled code (`VICD`), which pylabview cannot write back. LabVIEW compiles again on load.
 
 `pywin32/` is from the PyPI wheel of pywin32 312 for Python 3.14, cut down to what `lv` loads: `pythoncom`, `pywintypes`,
