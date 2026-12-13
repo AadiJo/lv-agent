@@ -8,6 +8,8 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
 1. `elementwise_join`: arithmetic on arrays of clusters and nested clusters keeps its shape.
 2. `Select` takes its output type from `t`/`f`.
 3. `vi2aixml.py` tells `Format Into String` from `Format Into File` by the output when the input is not wired.
+4. A chart's `History Data` gets the strict type that LabVIEW writes; without it LabVIEW called the VI broken.
+5. `move_obj` takes a graph's legend along when the graph moves.
 6. `docs/aixml-reference.md` has a row for `Format Into String`.
 11. `lvheap.rebuild` leaves out the compiled code (`VICD`), which pylabview cannot write back. LabVIEW compiles again on load.
 

@@ -1,0 +1,32 @@
+<VI _name="graph-plot-names.vi" description="Skeleton. Names the plots of a waveform graph and its Y axis through the graph's own Property Node, then reads the plot names back. A plot's property is a SUB-OBJECT field: Active Plot selects the plot, Plot.Plot Name names it, both in one node, Active Plot first. The data goes in through the Value property on the same error chain, so the plots exist before they are named. Copy the shapes, not the file.">
+ <Type id="1">cluster{bool.status,int32.code,string.source}</Type>
+ <Control _name="Plot Names" conIdx="0" connection="recommended" description="One name per plot, plot 0 first. A name past the graph's last plot is Error 1077." type="array{string}" uid="4200" value="[Alpha,Beta,Gamma]"/>
+ <Control _name="Y Axis Name" conIdx="5" connection="recommended" description="Text of the Y scale's name label." type="string" uid="4201" value="Volts"/>
+ <Control _name="error in" conIdx="11" connection="required" description="Error from earlier code; with an error nothing is named." type="$1" uid="4202" value="[false,0,]"/>
+ <FreeLabel comment="Data first: a plot must exist to be named" uid="4290"/>
+ <Constant _name="Graph Data" type="array.2{double}" uid="4203" value="[[1,2,3],[2,3,4],[3,4,5]]"/>
+ <Indicator _name="Graph" description="Three plots, one per row." inputs="value:" style="graph21703" type="array.2{double}" uid="4204" value="[]"/>
+ <Node _name="VI Server Reference" element="Graph" outputs="Graph" uid="4205"/>
+ <Node _name="Property Node" fields="write+Value,write+Y Scale.Name Label.Text" inputs="reference:4205,error in (no error):4202,Value:4203,Y Scale.Name Label.Text:4201" outputs="reference out:,error out" type="{LV.WaveformGraph}" uid="4206"/>
+ <Structure _name="For Loop" count="4220.value" maxin="" maxout="" uid="4220" label="Plot i gets element i">
+  <Tunnel _id="In1" mode="index" uid="4221" in="4200"/>
+  <Tunnel _id="In2" uid="4222" in="4205"/>
+  <ShiftReg uid="4223">
+   <Left inputs="value:4206" outputs="value" uid="4224"/>
+   <Right inputs="value:4226" outputs="value" uid="4225"/>
+  </ShiftReg>
+  <Node _name="Property Node" fields="write+Active Plot,write+Plot.Plot Name" inputs="reference:4222,error in (no error):4224,Active Plot:4220.value,Plot.Plot Name:4221" outputs="reference out:,error out" type="{LV.WaveformGraph}" uid="4226"/>
+ </Structure>
+ <Node _name="Array Size" inputs="array:4200" outputs="size(s)" uid="4230"/>
+ <Structure _name="For Loop" count="4240.value" maxin="4230.size(s)" maxout="" uid="4240" label="Read plot i's name">
+  <Tunnel _id="In1" uid="4241" in="4205"/>
+  <ShiftReg uid="4243">
+   <Left inputs="value:4225" outputs="value" uid="4244"/>
+   <Right inputs="value:4246.error out" outputs="value" uid="4245"/>
+  </ShiftReg>
+  <Node _name="Property Node" fields="write+Active Plot,read+Plot.Plot Name" inputs="reference:4241,error in (no error):4244,Active Plot:4240.value" outputs="Plot.Plot Name,reference out:,error out" type="{LV.WaveformGraph}" uid="4246"/>
+  <Tunnel _id="Out1" mode="index" uid="4247" in="4246.Plot.Plot Name"/>
+ </Structure>
+ <Indicator _name="Names Read Back" conIdx="4" connection="recommended" description="The plot names as the graph reports them." type="array{string}" uid="4250" value="[]" in="4247"/>
+ <Indicator _name="error out" conIdx="15" connection="recommended" description="error in, or the first error of this VI." type="$1" uid="4299" value="[false,0,]" in="4245"/>
+</VI>

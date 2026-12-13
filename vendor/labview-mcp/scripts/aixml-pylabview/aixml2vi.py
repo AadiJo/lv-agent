@@ -2189,6 +2189,17 @@ def move_obj(o, dy, dx, scales=True):
         # a Formula / script node's code box is ABSOLUTE, 8 px inside its bounds (prep.vi)
         _shift_bounds(o.find("contRect"), dy, dx)
     internal_shift(o, -dy, -dx)
+    if o.get("class") == "stdGraph":
+        # lv-agent patch: the clusters in a graph's legends keep the graph's place, negated, as a cluster on the panel
+        # does. Left behind, LabVIEW drew the plot legend as far from the graph as the graph had moved.
+        outer = [o]
+        while outer:
+            for c in outer.pop():
+                if c.get("class") == "stdClust":  # internal_shift sees to the ones inside it
+                    internal_shift(c, -dy, -dx)
+                    _shift_bounds(c.find("savedSize"), -dy, -dx)
+                else:
+                    outer.append(c)
 
 
 def write_icon(png, out_dir, base, main):
@@ -6503,6 +6514,13 @@ class Composer:
                     own = self.fp_info[link][1]
                 if own is not None and own.get("Type") not in (None, "Void", "Refnum"):
                     dt = lvheap.strip_label(copy.deepcopy(own))
+            if name == "History Data" and strict and fields(wired_ref):  # lv-agent patch: an array of what the chart takes
+                own = lvheap.strip_label(copy.deepcopy(fields(wired_ref)[0]))
+                if own.get("Type") == "Array":
+                    dt = own
+                else:
+                    dt.remove(dt.find("TypeDesc"))
+                    dt.append(own)
             lab = copy.deepcopy(dt)
             if row.get("label"):
                 # a TYPEDEF'd property type carries its label on the type INSIDE the wrapper, as
