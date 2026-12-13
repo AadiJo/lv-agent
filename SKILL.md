@@ -57,6 +57,7 @@ A comment is `<FreeLabel comment="text"/>`, with `\0A` for a new line. Give a ne
 - Change only constants and comments (new ones, new words, removed ones) and nothing else in the file is touched: the output says "in place, layout kept". Any other edit rebuilds the diagram, which takes longer, since each caller is checked too. In a rebuild the icon, VI properties, colours, decorations, tab controls, labels, typedef links and the look of each control stay. So do wire labels, the case or frame on show, the look of comments, and the polymorphic selector of a call whose instance is unchanged. So do the arrow from a comment to an object or a wire, as long as that is still there, pictures and lines on the diagram, and where the diagram is scrolled to. In the text `about="UID"` on a `FreeLabel` names the object its arrow points to; you cannot draw a new arrow. A control or constant whose type changes gets the standard look.
 - `lv write` prints a `note:` for everything it had to leave out. Pass it on.
 - A `note:` about an overlap names a spot that your edit made worse: "wire 12 runs behind Add #7", "Comment #30 covers Add #7". Fix it with `lv layout` (below) or say why it stays. An overlap that was there before is not listed. A rebuild that made none says "no new overlaps": do not list the layout to check.
+- "Beep.vi #314 lies outside Case Structure #976, so nobody can see it" means that the code runs but the border hides it, and a picture shows its wire leading to nothing. With "It was so before this edit" it is not your doing: tell the user, and leave it unless they ask. `lv layout` moves it back in with `move`, or makes the structure bigger with `space`.
 - A new VI comes out clean: the diagram through Clean Up Diagram, the panel lined up with controls left and indicators right, the window sized to fit. Do not place things by hand first, look at it, then change what you do not like.
 - It refuses a VI with unsaved changes in LabVIEW, or one that is running there. `--discard` throws away the user's work: ask first.
 - The user may have the VI open. Its windows stay where they are and show the new code after the write. Do not close, reopen or `lv refresh` a VI that you wrote with `lv write`.
@@ -83,7 +84,7 @@ With conflicts it writes no VI. It prints each one with the values of base, ours
 
 ## Tidy the diagram
 
-`lv layout X.vi` lists each object as `x,y width x height` and each wire's corners, in pixels of the whole diagram, then everything that overlaps. Operations run in order, all in one call:
+`lv layout X.vi` lists each object as `x,y width x height` and each wire's corners, in pixels of the whole diagram, then everything that overlaps and everything that lies outside its structure. Operations run in order, all in one call:
 
 - `"space X,Y DX,DY"` is Ctrl+drag: from that point everything right of it moves by DX, everything below by DY, and structures grow. Choose a point inside a loop or case to widen it; a point left of it or above it moves it as a whole. Wires that LabVIEW would send round come out straight, so no `route` is needed after it.
 - `"move UID X,Y"` a node, constant, terminal or structure with its contents. `"panel UID X,Y"` a control on the front panel.

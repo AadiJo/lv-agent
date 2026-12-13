@@ -20,7 +20,8 @@
                                                          that holds these objects: a structure, a frame (shown even
                                                          when hidden), a node. --mark draws a red box around objects by hand,
                                                          --changed shows and marks what is new since the last commit
-  lv layout X.vi ["OP ..." ...] [-o FILE.png]            where each object and wire is, and what overlaps; or change it:
+  lv layout X.vi ["OP ..." ...] [-o FILE.png]            where each object and wire is, what overlaps and what lies
+                                                         outside its structure; or change it:
                                                          "space X,Y DX,DY"   Ctrl+drag, negative closes a gap
                                                          "move UID X,Y"      on the diagram, a control's terminal too
                                                          "panel UID X,Y"     a control on the front panel
@@ -1328,7 +1329,9 @@ def cmd_write(paths, opt):
                         draft = _tidy(lv, draft, "<?lvmcp window" in new)
                     if how == "new" or swap:                  # said when clean too, so that nobody lists the layout to see
                         over = _overlaps(lv, draft, v if swap else None)
-                        notes += over
+                        cut, before = _outside(draft, v if swap else None)
+                        over += cut
+                        notes += over + before
                         clear = "" if over else ", no new overlaps" if swap else ", no overlaps"
                 if lv and swap:
                     if n := _swap(lv, draft, v):
@@ -1394,6 +1397,17 @@ def _overlaps(lv, vi, old=None):
     return said[:10] + ([f"... and {len(said) - 10} more overlaps"] if len(said) > 10 else [])
 
 
+def _outside(vi, old=None):
+    """Notes on what the border of its structure cuts off: (what was not so in `old`, what `old` hid already). The second
+    is told too, because a picture then shows a wire that leads to nothing and looks like the edit's fault."""
+    import lvlayout
+    look = lambda f: lvlayout.outside(f, lvlayout.scene(f))
+    got = look(vi)
+    was = look(old) if got and old else {}
+    worse = [x for u, (x, hidden) in got.items() if u not in was or hidden and not was[u][1]]
+    return worse, [f"{x}. It was so before this edit" for u, (x, hidden) in got.items() if hidden and x not in worse]
+
+
 def _code(vi):
     """The VI as text without the name of the file."""
     return to_compact(read_full(vi), vi).partition(">")[2]
@@ -1429,6 +1443,8 @@ def _print_layout(vi, s, at):
         print(f" {w.name} -> {' '.join(w.sinks)}: " + " | ".join(" ".join(f"{x},{y}" for x, y in l) for l in lvlayout.paths(at[w.uid][4])))
     if over := lvlayout.overlaps(lvlayout.rooms(vi, s, at), at):
         print("overlaps:", *over.values(), sep="\n ")
+    if out := lvlayout.outside(vi, s):
+        print("outside their structure:", *(x for x, _ in out.values()), sep="\n ")
 
 
 def _steps(s, ops):
@@ -1522,8 +1538,7 @@ def cmd_layout(args, opt):
                 raise Fail("LabVIEW says it is broken, nothing written:\n  " + "\n  ".join(after))
             if png := opt.get("-o"):
                 lv.see(draft, diagram=win(png))
-            out = [f"#{u} now sticks out of its structure. Make room with space, or move it back"
-                   for u in lvlayout.outside(draft, [x["uid"] for name, x in steps if name == "move"])] + _overlaps(lv, draft)
+            out = [f"{x}. Make room with space, or move it back" for x in _outside(draft, v)[0]] + _overlaps(lv, draft)
             _put(lv, draft, v)
         finally:
             _drop(draft)

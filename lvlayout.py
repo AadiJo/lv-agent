@@ -12,6 +12,7 @@ import lvkeep
 N, S, W, E = (0, -1), (0, 1), (-1, 0), (1, 0)
 START = {N: 1, W: 2, S: 4, E: 8}
 OVER = 2        # pixels that two things may share before it counts as an overlap
+BORDER = 8      # pixels that an object may lie on its structure's border: that is as wide as the border, nothing is cut off
 
 
 @dataclass
@@ -169,6 +170,10 @@ class Room:
     diagram: str = ""                               # the uid of the diagram in the heap
 
 
+def _name(e):
+    return "Comment" if e.tag == "FreeLabel" else e.get("_name") or e.get("target") or e.tag
+
+
 def rooms(vi, s, at):
     """`s` and `at` are the scene and LabVIEW's geometry of the VI."""
     heap = _heap(vi)
@@ -192,7 +197,7 @@ def rooms(vi, s, at):
         x, y, w, t = at[int(h.get("uid"))][:4]
         if u in s.terminal:                                   # LabVIEW counts the name in, whichever side it is on
             t, w = lvheap.size_of(h)
-        what = "Comment" if e.tag == "FreeLabel" else e.get("_name") or e.get("target") or e.tag
+        what = _name(e)
         things = room(h.get("uid")).things
         things.append((u, f"{what} #{u}", box(x, y, w, t)))
         label = h.find("label")
@@ -310,17 +315,26 @@ def panel(s, at):
     return spots, (max([b[3] for b in boxes], default=0) + edge, max([b[2] for b in boxes], default=0) + edge)
 
 
-def outside(vi, uids):
-    """Which of these objects stick out of the structure that holds them."""
-    heap = _heap(vi)
-    holder = {d.get("uid"): s for s in heap.full.values() if s.find("bounds") is not None for d in s.findall("diagramList/*")}
-    for u in uids:
-        diagram = heap.home.get(str(u), (None,))[0]           # None: a control on the panel
-        s = holder.get(diagram.get("uid")) if diagram is not None else None
-        if s is not None:
-            (t, l, b, r), (top, left, bottom, right) = lvkeep.rect(heap.full[str(u)]), lvkeep.rect(s)
-            if t < 0 or l < 0 or b > bottom - top or r > right - left:
-                yield u
+def outside(vi, s):
+    """The objects that are not, or not all, inside the box of the structure that holds them, so that the diagram cuts
+    them off. `s` is the scene of the VI. Returns uid -> (the sentence, nothing of it can be seen)."""
+    heap, out = _heap(vi), {}
+    holder = {d.get("uid"): e for e in heap.full.values() if e.find("bounds") is not None for d in e.findall("diagramList/*")}
+    names = {e.get("uid"): _name(e) for e in s.root.iter() if e.get("uid")}
+    for u, name in names.items():
+        h = heap.full.get(str(s.terminal.get(u, u)))
+        if h is None or h.find("bounds") is None or h.get("class") == "diag":
+            continue                                          # a tunnel or a frame, part of its structure
+        around = holder.get(heap.home[h.get("uid")][0].get("uid"))
+        if around is None:
+            continue
+        box, (top, left, bottom, right) = lvkeep.rect(h), lvkeep.rect(around)
+        walls = 0, 0, bottom - top, right - left
+        if any((v - w) * d > BORDER for v, w, d in zip(box, walls, (-1, -1, 1, 1))):
+            hidden = not lvkeep.hits(box, walls)
+            where = f"{names.get(around.get('uid'), 'structure')} #{around.get('uid')}"
+            out[u] = f"{name} #{u} {'lies outside' if hidden else 'sticks out of'} {where}" + (", so nobody can see it" if hidden else ""), hidden
+    return out
 
 
 # ---- a picture of one piece ----------------------------------------------------------------------------------------
