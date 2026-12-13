@@ -1,0 +1,98 @@
+---
+name: labview
+description: Read, write, check, run, probe, lay out, picture, compare and merge LabVIEW VIs from a shell with the `lv` command. Use for any .vi file - to explain one, edit one, make a new one, find out why it is broken, see its front panel or charts, watch the values on its wires, see what changed in git, or solve a merge conflict.
+---
+
+# LabVIEW from a shell
+
+`lv` (`lv.cmd` on Windows) lies next to this file. There is no server: each command starts LabVIEW when it needs it and quits it again. A LabVIEW the user has open is used as it is, left open, and shows your edits at once.
+
+| command | does | LabVIEW |
+|---|---|---|
+| `lv read X.vi [--outline] [--under UID] [-o F.xml]` | VI as text. A big VI prints its outline, read the parts with `--under` | no |
+| `lv write F.xml X.vi [--replace]` | text to VI, only if LabVIEW accepts it and no caller breaks. Several pairs in one call are faster | yes |
+| `lv check X.vi\|DIR` | would it run, and if not, LabVIEW's Error List | yes |
+| `lv run X.vi "gain=2.5" "names=[\"a\"]" [--seconds N]` | set controls, run, print indicators, charts and graphs as JSON. After N s (30) it reads, then aborts | yes |
+| `lv run ... --probe UID[.OUTPUT]` | also every value that passed on that wire (repeat for more wires). The VI itself is not changed | yes |
+| `lv run ... --png F.png`, `--data F.json` | picture of the panel after the run, all values uncut | yes |
+| `lv see X.vi [--diagram] [-o F.png]` | picture of the panel or diagram, as LabVIEW draws it. Read the PNG | yes |
+| `lv see X.vi --under UID [-o F.png]` | picture of one piece: a structure, one case or event frame even when it is hidden, a node and what is around it | yes |
+| `lv layout X.vi ["OP ..." ...] [-o F.png]` | where every object and wire is; with operations, move things and make room. The code stays the same | yes |
+| `lv refresh X.vi\|DIR [--discard]`, `lv refresh --cache` | reload VIs in the open LabVIEW after git or another tool changed them; clear the compiled code | open |
+| `lv find TEXT...` | terminal names of a node, path and pane of a subVI. Never guess either | no |
+| `lv diff X.vi`, `lv diff REV:X.vi X.vi`, `lv diff A.vi B.vi` | what changed in the code and panel, one line each: since the last commit, since a commit or branch, between two files | no |
+| `lv merge X.vi`, `lv merge BASE.vi OURS.vi THEIRS.vi [-o M.vi]` | three-way merge: the VI git has in conflict, or any three files | yes |
+
+## Edit a VI
+
+1. `lv read X.vi -o X.xml`, change the text, `lv write X.xml X.vi --replace`.
+2. `lv run` it with inputs you know the answer to. "LabVIEW accepts it" only says that it compiles.
+
+- Objects keep their place and wires their corners. What is new goes beside what it is wired to, and the code right of it moves over when there is no room. The output says how many objects stayed. Look at it with `lv see X.vi --diagram`.
+- Nodes, structures, constants and controls keep their uid when a VI is rebuilt. Tunnels, shift registers and Feedback Nodes get new ones: read the VI again before the next edit or a `--probe` on one of those. So does a control or constant whose typedef link LabVIEW had to put back. A new element needs a uid that is not in the text yet.
+- Change only constants and nothing else in the file is touched. Any other edit rebuilds the VI: colours, decorations and the icon are lost. Say so before you do that to a VI someone has styled by hand.
+- `lv write` prints a `note:` for everything it had to leave out. Pass it on.
+- It refuses a VI with unsaved changes in LabVIEW, or one that is running there. `--discard` throws away the user's work: ask first.
+- `lv run` really runs the VI. Do not run code that moves hardware, deploys, or writes files unless the user asked for that.
+
+## Show the user some code
+
+Do not describe a diagram when you can show it. Take the uid of the piece from `lv read X.vi --outline`, run `lv see X.vi --under UID -o F.png`, look at the picture, and put it in your answer. LabVIEW does not have to be open, and the VI is not changed. For a Case Structure make one picture per frame that matters.
+
+## Compare and merge
+
+`lv diff` lines start with `-` (gone), `+` (new) or `~` (changed, old -> new). Moved objects, colours and recompiles are not listed. The uids are those of the second file, so `lv see X.vi --under UID` shows the place.
+
+When git reports a conflict in a `.vi`, the file on disk is still the version of ours. `lv merge X.vi` takes the three versions from git and writes the merge to X.vi, if nothing clashes and LabVIEW accepts it. Then `git add X.vi`. In a rebase, git calls the branch you rebase onto "ours".
+
+With conflicts it writes no VI. It prints each one with the values of base, ours and theirs, and leaves `X.merge.xml`, which has ours at those places. Decide each, edit the XML, then `lv write X.merge.xml X.vi --replace` and delete the XML. Ask the user when both sides changed the same thing on purpose. Merge the `.ctl` typedefs and subVIs a VI uses before the VI itself.
+
+## Tidy the diagram
+
+`lv layout X.vi` lists each object as `x,y width x height` and each wire's corners, in pixels of the whole diagram. Operations run in order, all in one call:
+
+- `"space X,Y DX,DY"` is Ctrl+drag: from that point everything right of it moves by DX, everything below by DY, and structures grow. Choose a point inside a loop or case to widen it; a point left of it or above it moves it as a whole. Wires that LabVIEW would send round come out straight, so no `route` is needed after it.
+- `"move UID X,Y"` a node, constant, terminal or structure with its contents. `"panel UID X,Y"` a control on the front panel.
+- `"route WIRE"` lets LabVIEW route one wire again. `"route WIRE X"` puts its vertical part at column X. `"route WIRE X,Y X,Y"` leads a wire with one end through these points.
+- `"clean"` is LabVIEW's Clean Up Diagram. It moves everything, so use it on new code and not on a drawn one.
+
+Make the space first, then write the code that goes there.
+
+## The text
+
+```xml
+<VI _name="scale.vi" description="Scales a list.">
+ <Control _name="in" type="array{double}" uid="1" value="[]" conIdx="0"/>
+ <Control _name="error in" type="cluster{bool.status,int32.code,string.source}" uid="2" value="[false,0,]" conIdx="11"/>
+ <Constant type="double" uid="3" value="2"/>
+ <Structure _name="For Loop" uid="4" count="4.value" label="one item per turn">
+  <Tunnel _id="In1" uid="5" mode="index" in="1"/>
+  <Tunnel _id="In2" uid="6" in="3"/>
+  <Node _name="Multiply" uid="7" inputs="x:5,y:6" outputs="x*y"/>
+  <Tunnel _id="Out1" uid="8" mode="index" in="7"/>
+ </Structure>
+ <Indicator _name="out" type="array{double}" uid="9" value="[]" conIdx="4" in="8"/>
+ <Indicator _name="error out" type="cluster{bool.status,int32.code,string.source}" uid="10" value="[false,0,]" conIdx="15" in="2"/>
+</VI>
+```
+
+- A wire is named where it starts: `uid`, or `uid.output` when the element has several outputs. `inputs="terminal:wire,..."`, nothing after the colon is unwired. List every terminal with the exact name `lv find` gives.
+- In names and text write `:` as `\3A`, `,` as `\2C`, a backslash as `\5C`, a new line as `\0A`.
+- Types: `double single int32 uint16 bool string path`, `array{double}`, `array.2{double}` for 2D, `cluster{double.x,string.name}`, `uint16{Off,On}` for an enum (its value is the index).
+- **Loops.** The iteration number is the wire named in `count`. A tunnel with `mode="index"` indexes. A While Loop ends with `<Condition uid="20" value="stop" inputs="value:WIRE"/>`.
+- **Shift register.** `<ShiftReg uid="30"><Left uid="31" inputs="value:START" outputs="value"/><Right uid="32" inputs="value:NEXT" outputs="value"/></ShiftReg>`. Inside the loop read `31`, after the loop `32`.
+- **Case.** `selectin` is the full wire, `"2.value"`. Every tunnel stands once on the Structure and once in each `CaseFrame`, each with its own uid, inputs before the frames and outputs after them. One frame has `default=""`, except on error and boolean selectors with both frames.
+- **Graphs** are `style` on an Indicator: `graph21717` chart (`double`, inside the loop), `graph21703` waveform graph (`array{double}`, `array.2{double}`), `graph21716` XY graph (`cluster{array{double}.X,array{double}.Y}`, or an array of that). Make that cluster with `<Node _name="Bundle" inputs="element:X,element:Y" outputs="output cluster"/>`.
+- **SubVI.** `<Call target="Name.vi" uid="40" inputs="..." outputs="..."/>`.
+
+Copy the shapes of a working file when the task is close to one of these in `examples/`: `loop-chart`, `accumulate-across-a-loop`, `cluster-array-loop`, `find-by-key`, `record-update`, `error-case`, `string-command-queue`, `panel-close-event`, `control-group-disable`, `graph-plot-names`, `text-table-read`, `text-table-write`, `log-append`, `path-beside-vi`.
+
+## House style
+
+`error in` on conIdx 11 and `error out` on 15. Inputs left, outputs right. A description on the VI and on each control, a `label` on each structure. Wire every error.
+
+## Limits
+
+- `lv write` refuses what it cannot express instead of dropping it, about one in five VIs of a real robot project. Make that edit in LabVIEW. A global VI takes constant edits only.
+- A probe works on the diagram of the VI you run, not inside its subVIs. Run the subVI by itself.
+- `waiting in a dialog` means that the VI opened one. It is on the user's screen until the run ends, all else runs unseen. An empty path on a file node does that.
