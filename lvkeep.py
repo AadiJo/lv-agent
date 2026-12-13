@@ -959,7 +959,8 @@ class Keep:
         return tuple(s.text for s in link.iterfind("LinkSaveQualName/String"))
 
     def scroll(self):
-        """How far the old panel is scrolled, and where its pane starts in the window."""
+        """How far the old panel is scrolled, where its pane starts in the window, its scroll bars, and where the window
+        opens at run time."""
         ours, theirs = (fp.find("root/paneHierarchy") for fp in (self.c.fp, self.fp))
         if theirs is not None and theirs.get("class") == ours.get("class") and self.fp.find("pBounds") is not None:
             t, l = rect(self.fp, "pBounds")[:2]
@@ -970,6 +971,18 @@ class Keep:
             if ours.find("origin") is None:
                 ours.insert(list(ours).index(ours.find("docBounds")), ET.Element("origin"))
             ours.find("origin").text = theirs.findtext("origin")
+        if theirs is not None and theirs.get("class") == ours.get("class") == "pane":
+            ours.find("paneFlags").text = theirs.findtext("paneFlags")      # with or without scroll bars
+            (t, l, b, r), (y, x, d, c) = rect(ours), rect(theirs)
+            h, w = b - t - d + y, r - l - c + x                             # how much larger the new pane is
+            was = {p.findtext("partID"): p for p in theirs.find("partsList")}
+            for p in ours.find("partsList"):
+                if p.findtext("partID") in ("28", "38", "39", "44") and (o := was.get(p.findtext("partID"))) is not None:
+                    p.find("objFlags").text = o.findtext("objFlags")
+                    put(p, [v and v + more for v, more in zip(rect(o), (h, w, h, w))])
+        for e in self.fp:                                                   # where the window opens when the VI runs
+            if e.tag.startswith("pRuntime") and self.c.fp.find(e.tag) is None:
+                self.c.fp.append(copy.deepcopy(e))
 
     # the VI Properties that the text has no place for: element -> its attributes, () for all
     PROPERTIES = {"Execution": ("CloseAfterCall", "ShowFPOnLoad", "RunOnOpen", "ShowFPOnCall", "AllowAutoPrealloc"),
@@ -979,7 +992,7 @@ class Keep:
                   "ButtonsHidden": (), "FrontPanel": (), "Flags0C": (), "Flags12": ()}
 
     def settings(self, out_dir, base, main):
-        """The old VI's icon, the layers of the icon editor, and its properties."""
+        """The old VI's icon, the layers of the icon editor, its window title and its properties."""
         for tag in ("ICON", "icl4", "icl8"):
             old, new = self.main.find(tag + "/Section"), main.find(tag)
             if old not in self.files:
@@ -992,6 +1005,8 @@ class Keep:
             name = f"{base}_{tag}.png"
             new[:] = [ET.Element("Section", {"Index": "0", "Format": "png", "File": name})]
             (Path(out_dir) / name).write_bytes(self.files[old])
+        if (title := self.main.find("TITL")) is not None and main.find("TITL") is None:
+            main.insert(list(main).index(main.find("ICON")), copy.deepcopy(title))
         old, new = self.main.find("VITS/Section"), main.find("VITS/Section")
         if old in self.files and new is not None and new.get("File"):
             f = Path(out_dir) / new.get("File")
