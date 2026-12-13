@@ -3,8 +3,8 @@
   lv read  X.vi... [--outline] [--under UID] [-o FILE]   VI -> compact AIXML
   lv write X.xml X.vi [Y.xml Y.vi ...] [--replace] [--no-check]
   lv check X.vi|DIR...                                   does LabVIEW accept it, and if not, why
-  lv run   X.vi ["control=json" ...] [--seconds N] [--png FILE] [--data FILE]
-                                                         run it, print indicators and charts as JSON;
+  lv run   X.vi ["control=json" ...] [--seconds N] [--probe UID[.TERMINAL]]... [--png FILE] [--data FILE]
+                                                         run it, print indicators, charts and probes as JSON;
                                                          a VI still running after N s (30) is read, then stopped
   lv see   X.vi [--diagram] [-o FILE.png]                picture of the front panel or of the diagram
   lv find  TEXT...                                       terminals of a node, path and pane of a subVI
@@ -707,6 +707,41 @@ def cmd_check(paths, opt):
 _plain = lambda s: re.sub(r"\\([0-9A-F]{2})", lambda m: chr(int(m[1], 16)), s)
 
 
+def _probe(full, probes):
+    """The document with a tap on each probed wire: Flatten To XML into lv-tap.vi, on the diagram the wire starts on."""
+    tail = lvtext.PI.findall(full)
+    root = ET.fromstring(lvtext.PI.sub("", full).strip())
+    parent = {c: e for e in root.iter() for c in e}
+    for n, probe in enumerate(probes):
+        uid, _, want = probe.partition(".")
+        e = next((e for e in root.iter() if e.get("uid") == uid), None)
+        if e is None:
+            raise Fail(f"no element with uid {uid}. Take it from lv read.")
+        outs = lvtext._pairs(e.get("outputs"))
+        if e.tag == "Structure" and (count := e.get("count")):
+            outs.append(("value", count))
+        hit = [(a, b) for a, b in outs if not want or want in (a, _plain(a), (b or "").partition(".")[2])]
+        if len(hit) != 1:
+            raise Fail(f"probe {probe}: write uid.output, uid {uid} has: {', '.join(_plain(a) for a, _ in outs) or 'no outputs'}")
+        name, net = hit[0]
+        if not net:
+            net = f"{uid}.{name}"
+            e.set("outputs", lvtext._join((a, net if a == name else b) for a, b in outs))
+        up = parent.get(e, root)
+        if e.tag == "Structure" and net == e.get("count"):
+            up = e
+        elif e.tag in ("Left", "Right"):
+            up = parent[up] if e.tag == "Left" else parent[parent[up]]
+        elif e.tag == "Tunnel" and (e.get("_id") or "").startswith("Out"):
+            up = parent[up]
+        at = up.get("uid") or "root"
+        new = lambda tag, **kw: ET.SubElement(up, tag, {k.lstrip("_") if k != "_name" else k: v for k, v in kw.items()} | {"uid_parent": at})
+        new("Constant", _name="probe", type="string", value=f"{n}", uid=f"{990000 + 3 * n}", outputs=f"value:{990000 + 3 * n}.value")
+        new("Node", _name="Flatten To XML", inputs=f"anything:{net}", uid=f"{990001 + 3 * n}", outputs=f"xml string:{990001 + 3 * n}.xml")
+        new("Call", target="lv-tap.vi", inputs=f"probe:{990000 + 3 * n}.value,xml:{990001 + 3 * n}.xml", outputs="", uid=f"{990002 + 3 * n}")
+    return ET.tostring(root, encoding="unicode") + "\n" + "\n".join(p.strip() for p in tail) + "\n"
+
+
 def cmd_run(args, opt):
     vi = win(args[0])
     full = read_full(vi)
@@ -723,12 +758,32 @@ def cmd_run(args, opt):
         except ValueError:
             values[k] = x
     png = win(opt["--png"]) if "--png" in opt else None
+    probes, log = opt.get("--probe", []), CACHE / "probe.txt"
+    tapped = _probe(full, probes) if probes else ""
+    target, tap = vi, vi.with_name("lv-tap.vi")
     with LabVIEW_() as lv:
         if e := lv.errors(vi):
             raise Fail("broken, not run:\n  " + "\n  ".join(e))
-        seconds = float(opt.get("--seconds", 30))
-        end, got = lv.run(vi, values, outputs, charts, seconds, png)
+        try:
+            if probes:  # a copy with the taps runs instead, next to the original so that its subVIs are found
+                target = vi.with_name(f"{vi.stem}.lv-probe.vi")
+                log.unlink(missing_ok=True)
+                shutil.copyfile(_helper("tap", LOG=str(log).replace("\\", r"\5C").replace(":", r"\3A")), tap)
+                compose(tapped, target)
+                if e := lv.errors(target):
+                    raise Fail("LabVIEW refuses the copy with the probes, not run:\n  " + "\n  ".join(e))
+            seconds = float(opt.get("--seconds", 30))
+            end, got = lv.run(target, values, outputs, charts, seconds, png)
+        finally:
+            if probes:
+                lv.call(lambda app: None)  # LabVIEW has let go of the copy
+                _drop(target)
+                _drop(tap)
     print(end)
+    if probes:
+        seen = re.findall(r"^@@(\d+) (\d+)\r?\n(.*?)(?=^@@\d+ \d+\r?$|\Z)", log.read_text(encoding="mbcs", newline="") if log.exists() else "", re.S | re.M)
+        for n, p in enumerate(probes):
+            got[f"probe {p}"] = [_data(x) for i, _, x in seen if int(i) == n]
     if "--data" in opt:
         win(opt["--data"]).write_text(json.dumps(got, default=str, ensure_ascii=False), encoding="utf8")
     print("{\n" + ",\n".join(f" {json.dumps(k, ensure_ascii=False)}: {json.dumps(_brief(x), default=str, ensure_ascii=False)}" for k, x in got.items()) + "\n}")
@@ -820,11 +875,14 @@ def main(argv):
     opt, args, rest = {}, [], argv[1:]
     while rest:
         a = rest.pop(0)
-        if a in ("-o", "--under", "--seconds", "--png", "--data"):
+        if a in ("-o", "--under", "--seconds", "--png", "--data", "--probe"):
             if not rest:
                 print(f"{a} needs a value")
                 return 2
-            opt[a] = rest.pop(0)
+            if a == "--probe":
+                opt.setdefault(a, []).append(rest.pop(0))
+            else:
+                opt[a] = rest.pop(0)
         elif a.startswith("--"):
             opt[a] = True
         else:

@@ -1,0 +1,41 @@
+<VI _name="lv-tap.vi" description="Appends one probed value to the probe log. The log is opened on the first call of a run and LabVIEW closes it when the run ends.">
+ <Control _name="probe" conIdx="0" connection="required" type="string" uid="10" value=""/>
+ <Control _name="xml" conIdx="1" connection="required" type="string" uid="11" value=""/>
+ <Constant _name="log" type="path" uid="12" value="@LOG@"/>
+ <Constant _name="replace or create" type="uint16{open,replace,create,open or create,replace or create,replace or create with confirmation}" uid="13" value="4"/>
+ <Constant _name="format" type="string" uid="14" value="@@%s %d\0A%s\0A"/>
+ <Constant type="int32" uid="15" value="1"/>
+ <Node _name="First Call?" uid="20" outputs="First Call?\3A T/F"/>
+ <Node _name="Tick Count (ms)" uid="21" outputs="millisecond timer value"/>
+ <Node _name="Format Into String" uid="22" inputs="format string:14,initial string:,error in:,input 1:10,input 2:21,input 3:11" outputs="resulting string,error out:"/>
+ <Structure _name="For Loop" uid="30" count="" maxin="15.value" maxout="">
+  <Tunnel _id="In1" uid="31" in="20"/>
+  <Tunnel _id="In2" uid="32" in="12"/>
+  <Tunnel _id="In3" uid="33" in="13"/>
+  <Tunnel _id="In4" uid="34" in="22"/>
+  <ShiftReg uid="40">
+   <Left inputs="value:" outputs="value" uid="41"/>
+   <Right inputs="value:55" outputs="value:" uid="42"/>
+  </ShiftReg>
+  <Structure _name="Case Structure" uid="50" selectin="31.value">
+   <Tunnel _id="In1" uid="51" in="32"/>
+   <Tunnel _id="In2" uid="52" in="33"/>
+   <Tunnel _id="In3" uid="53" in="41"/>
+   <CaseFrame selector="True" selectout="" uid="60">
+    <Tunnel _id="In1" uid="61"/>
+    <Tunnel _id="In2" uid="62"/>
+    <Tunnel _id="In3" uid="63" outputs="value:"/>
+    <Node _name="Open/Create/Replace File" uid="64" inputs="file path (use dialog):61,operation (0\3Aopen):62,access (0\3Aread/write):,error in:,prompt:,disable buffering (F):" outputs="refnum out,cancelled:,error out:"/>
+    <Tunnel _id="Out1" uid="65" in="64"/>
+   </CaseFrame>
+   <CaseFrame selector="False" selectout="" default="" uid="70">
+    <Tunnel _id="In1" uid="71" outputs="value:"/>
+    <Tunnel _id="In2" uid="72" outputs="value:"/>
+    <Tunnel _id="In3" uid="73"/>
+    <Tunnel _id="Out1" uid="75" in="73"/>
+   </CaseFrame>
+   <Tunnel _id="Out1" uid="55"/>
+  </Structure>
+  <Node _name="Write to Text File" uid="80" inputs="file (use dialog):55,text:34,error in:,prompt (Choose or enter file path):" outputs="refnum out:,cancelled:,error out:"/>
+ </Structure>
+</VI>
