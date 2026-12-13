@@ -2,13 +2,15 @@
 
   lv read  X.vi... [--outline] [--under UID] [-o FILE]   VI -> compact AIXML
   lv write X.xml X.vi [Y.xml Y.vi ...] [--replace] [--no-check]
+                                                         text -> VI. A new one is laid out, an old one keeps its
+                                                         layout and look; notes tell what is left out or overlaps
   lv check X.vi|DIR...                                   does LabVIEW accept it, and if not, why
   lv run   X.vi ["control=json" ...] [--seconds N] [--probe UID[.TERMINAL]]... [--png FILE] [--data FILE]
                                                          run it, print indicators, charts and probes as JSON;
                                                          a VI still running after N s (30) is read, then stopped
   lv see   X.vi [--diagram | --under UID] [-o FILE.png]  picture of the front panel, of the diagram, or of one piece:
                                                          a structure, a frame (shown even when hidden), a node
-  lv layout X.vi ["OP ..." ...] [-o FILE.png]            where each object and wire is; with operations, change that:
+  lv layout X.vi ["OP ..." ...] [-o FILE.png]            where each object and wire is, and what overlaps; or change it:
                                                          "space X,Y DX,DY"   Ctrl+drag, negative closes a gap
                                                          "move UID X,Y"      on the diagram, a control's terminal too
                                                          "panel UID X,Y"     a control on the front panel
@@ -842,6 +844,8 @@ def cmd_write(paths, opt):
                             raise Fail("LabVIEW says it is broken, nothing written:\n  " + "\n  ".join(fresh)
                                        + ("\n  (it was broken before too, these lines are new)" if before else ""))
                         state = "STILL BROKEN as before, no new errors: " + "; ".join(errors)
+                    else:
+                        lv.errors(draft)                      # a file with a bad object opens once, then no more: this raises
                     if how == "new":
                         draft = _tidy(lv, draft, "<?lvmcp window" in new)
                     if how == "new" or swap:
@@ -897,7 +901,15 @@ def _overlaps(lv, vi, old=None):
         return lvlayout.overlaps(lvlayout.rooms(f, s, at), at)
     got = look(vi)
     if got and old:
-        got = {k: x for k, x in got.items() if k not in look(old)}
+        was = look(old)
+        new = {k: x for k, x in got.items() if k not in was and k[::-1] not in was}
+        gone = [k[1] for k in was if k not in got and k[::-1] not in got]
+        got = {}
+        for k, x in new.items():
+            if k[1] in gone:                                  # the same overlap: a rebuilt wire can get another name
+                gone.remove(k[1])
+            else:
+                got[k] = x
     said = list(got.values())
     return said[:10] + ([f"... and {len(said) - 10} more overlaps"] if len(said) > 10 else [])
 
