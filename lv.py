@@ -833,6 +833,8 @@ def cmd_write(paths, opt):
                             raise Fail("LabVIEW says it is broken, nothing written:\n  " + "\n  ".join(fresh)
                                        + ("\n  (it was broken before too, these lines are new)" if before else ""))
                         state = "STILL BROKEN as before, no new errors: " + "; ".join(errors)
+                    if how == "new" or swap:
+                        notes += _overlaps(lv, draft, v if swap else None)
                 if lv and swap:
                     if n := _swap(lv, draft, v):
                         state += f", and so are its {n} caller(s)" if "accepts" in state else ""
@@ -847,15 +849,34 @@ def cmd_write(paths, opt):
     return bad
 
 
-def _layout(lv, vi):
+def _overlaps(lv, vi, old=None):
+    """Notes on what lies on top of what on the diagram, without what did so in `old` already."""
+    import lvlayout
+
+    def look(f):
+        s, at = _layout(lv, f)
+        return lvlayout.overlaps(lvlayout.rooms(f, s, at), at)
+    got = look(vi)
+    if got and old:
+        got = {k: x for k, x in got.items() if k not in look(old)}
+    said = list(got.values())
+    return said[:10] + ([f"... and {len(said) - 10} more overlaps"] if len(said) > 10 else [])
+
+
+def _code(vi):
+    """The VI as text without the name of the file."""
+    return to_compact(read_full(vi), vi).partition(">")[2]
+
+
+def _layout(lv, vi, s=None):
     """(what is on the diagram, uid -> geometry)"""
     import lvlayout
-    s = lvlayout.scene(vi)
+    s = s or lvlayout.scene(vi)
     uids = [int(u) for u in _elements(s.root) if u.isdigit()]
     return s, lv.geometry(vi, [*uids, *s.terminal.values(), *(w.uid for w in s.wires)])
 
 
-def _print_layout(s, at):
+def _print_layout(vi, s, at):
     import lvlayout
     box = lambda u: "{},{} {}x{}".format(*at[u][:4]) if at.get(u, (0,) * 4)[2] else "?"
     panel = []
@@ -875,6 +896,8 @@ def _print_layout(s, at):
     print("wires, source -> ends: corners from the source to each end")
     for w in s.wires:
         print(f" {w.name} -> {' '.join(w.sinks)}: " + " | ".join(" ".join(f"{x},{y}" for x, y in l) for l in lvlayout.paths(at[w.uid][4])))
+    if over := lvlayout.overlaps(lvlayout.rooms(vi, s, at), at):
+        print("overlaps:", *over.values(), sep="\n ")
 
 
 def _steps(s, ops):
@@ -924,12 +947,11 @@ def cmd_layout(args, opt):
     v, ops = win(args[0]), args[1:]
     if not ops:
         with LabVIEW_() as lv:
-            _print_layout(*_layout(lv, v))
+            _print_layout(v, *_layout(lv, v))
         return
     s = lvlayout.scene(v)
     steps, through = _steps(s, ops)
     draft = v.with_name(f"{v.stem}.lv-draft.vi")
-    code = lambda f: to_compact(read_full(f), f).partition(">")[2]  # without the name of the file
     with LabVIEW_() as lv:
         try:
             lv.busy(v)
@@ -963,19 +985,20 @@ def cmd_layout(args, opt):
                 _drop(last)
                 lvlayout.set_tables(draft, want)
                 _new_size(draft)
-            if code(draft) != code(v):
+            if _code(draft) != _code(v):
                 raise Fail("nothing written: LabVIEW updates the code of this older VI when it saves it. Save it in LabVIEW once, then try again")
             if (after := lv.errors(draft)) and not before:
                 raise Fail("LabVIEW says it is broken, nothing written:\n  " + "\n  ".join(after))
             if png := opt.get("-o"):
                 lv.see(draft, diagram=win(png))
-            out = list(lvlayout.outside(draft, [x["uid"] for name, x in steps if name == "move"]))
+            out = [f"#{u} now sticks out of its structure. Make room with space, or move it back"
+                   for u in lvlayout.outside(draft, [x["uid"] for name, x in steps if name == "move"])] + _overlaps(lv, draft)
             _put(lv, draft, v)
         finally:
             _drop(draft)
     print(f"{v.name}: {len(ops)} layout change(s), same code" + (f", {win(opt['-o'])}" if opt.get("-o") else ""))
-    for u in out:
-        print(f"note: #{u} now sticks out of its structure. Make room with space, or move it back")
+    for note in out:
+        print("note:", note)
 
 
 def _vis(paths):

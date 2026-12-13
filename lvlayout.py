@@ -7,9 +7,11 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
 import lvheap
+import lvkeep
 
 N, S, W, E = (0, -1), (0, 1), (-1, 0), (1, 0)
 START = {N: 1, W: 2, S: 4, E: 8}
+OVER = 2        # pixels that two things may share before it counts as an overlap
 
 
 @dataclass
@@ -158,11 +160,85 @@ def set_tables(vi, tables):
         lvheap.rebuild(main, str(vi))
 
 
+@dataclass
+class Room:
+    """One diagram: what is on it, as (uid, name, box), and its wires. Boxes are as in lvkeep: (top, left, bottom, right)."""
+    walls: tuple | None                             # the box of its structure, None for the whole diagram
+    things: list = field(default_factory=list)
+    wires: list = field(default_factory=list)       # (Wire, the uids of its ends and of the structures around them)
+
+
+def rooms(vi, s, at):
+    """`s` and `at` are the scene and LabVIEW's geometry of the VI."""
+    heap = _heap(vi)
+    names = {e.get("uid"): e for e in s.root.iter() if e.get("uid")}
+    up = {c: e for e in s.root.iter() for c in e}
+    box = lambda x, y, w, h: (y, x, y + h, x + w)
+    holder = {d.get("uid"): e.get("uid") for e in heap.full.values() for d in e.findall("diagramList/*")}
+    out = {}
+
+    def room(uid):
+        d = heap.home[uid][0].get("uid")
+        if d not in out:
+            got = at.get(int(holder.get(d, -1)), (0, 0, 0, 0))
+            out[d] = Room(box(*got[:4]) if got[2] else None)
+        return out[d]
+
+    for u, e in names.items():
+        h = heap.full.get(str(s.terminal.get(u, u)))
+        if h is None or h.find("bounds") is None or h.get("class") == "diag":
+            continue                                          # a tunnel or a frame, part of its structure
+        x, y, w, t = at[int(h.get("uid"))][:4]
+        if u in s.terminal:                                   # LabVIEW counts the name in, whichever side it is on
+            t, w = lvheap.size_of(h)
+        what = "Comment" if e.tag == "FreeLabel" else e.get("_name") or e.get("target") or e.tag
+        things = room(h.get("uid")).things
+        things.append((u, f"{what} #{u}", box(x, y, w, t)))
+        label = h.find("label")
+        if e.tag != "FreeLabel" and label is not None and label.find("bounds") is not None and not int(label.findtext("objFlags") or 0) & 8:
+            a, b, c, d = lvkeep.rect(label)
+            things.append((u, f"the label of {what} #{u}", (y + a, x + b, y + c, x + d)))
+
+    def whole(u):
+        e = names.get(u)
+        while e is not None:
+            yield e.get("uid")
+            e = up.get(e)
+    for w in s.wires:
+        room(str(w.uid)).wires.append((w, {o for u in (w.name.partition(".")[0], *w.sinks) for o in whole(u)}))
+    return out.values()
+
+
+def overlaps(found, at):
+    """What lies on top of what: wires that run behind an object they are not wired to, objects that cover each other.
+    Returns (the two) -> the sentence."""
+    out = {}
+    for room in found:
+        for k, (u, name, box) in enumerate(room.things):
+            for u2, name2, box2 in room.things[:k]:
+                if u != u2 and lvkeep.hits(box, box2, -OVER):
+                    out.setdefault((u, u2), f"{name} covers {name2}")
+            for w, ends in room.wires:
+                if u not in ends and any(lvkeep.hits(box, p, -OVER) for p in _pieces(at[w.uid][4])):
+                    out.setdefault((w.name, u), f"wire {w.name} runs behind {name}")
+    return out
+
+
+def _pieces(joints):
+    """The straight pieces of a wire as rectangles, as thick as `hits` needs to see them at all."""
+    for line in paths(joints):
+        for (x, y), (x2, y2) in zip(line, line[1:]):
+            yield min(y, y2) - OVER, min(x, x2) - OVER, max(y, y2) + OVER, max(x, x2) + OVER
+
+
+def _heap(vi):
+    with tempfile.TemporaryDirectory() as tmp:
+        return lvkeep.Heap(ET.parse(lvheap.extract(str(vi), tmp)[:-4] + "_BDHb.xml").getroot())
+
+
 def outside(vi, uids):
     """Which of these objects stick out of the structure that holds them."""
-    import lvkeep
-    with tempfile.TemporaryDirectory() as tmp:
-        heap = lvkeep.Heap(ET.parse(lvheap.extract(str(vi), tmp)[:-4] + "_BDHb.xml").getroot())
+    heap = _heap(vi)
     holder = {d.get("uid"): s for s in heap.full.values() if s.find("bounds") is not None for d in s.findall("diagramList/*")}
     for u in uids:
         diagram = heap.home.get(str(u), (None,))[0]           # None: a control on the panel
@@ -178,7 +254,6 @@ def outside(vi, uids):
 def show(vi, uid):
     """Turn every case, sequence and event structure around the element so that its frame is on show, in the file itself.
     Returns (the element's rectangle, the rectangles of all that the root diagram draws, its wires, is it a structure)."""
-    import lvkeep
     s = scene(vi)
     with tempfile.TemporaryDirectory() as tmp:
         main = lvheap.extract(str(vi), tmp)
@@ -222,7 +297,6 @@ def _under(e, full):
 
 
 def _drawn(heap, root):
-    import lvkeep
     out = []
 
     def go(e, y, x):
