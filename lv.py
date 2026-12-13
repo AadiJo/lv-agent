@@ -53,6 +53,7 @@ BIG = 60_000  # characters; a read longer than this prints the outline instead
 sys.path[:0] = [str(HERE), str(ENGINE), str(VENDOR / "scripts")]
 os.environ.setdefault("LABVIEWMCP_TARGET_BITNESS", "64")
 os.environ.setdefault("LABVIEWMCP_CACHE_DIR", str(CACHE))
+import lvkeep  # noqa: E402
 import lvtext  # noqa: E402
 
 
@@ -97,8 +98,22 @@ def read_full(vi):
         return out.read_text(encoding="utf8") if out.exists() else so
 
 
-def compose(full_xml, vi):
-    """Build the VI. Returns what the composer had to leave out."""
+def compose(full_xml, vi, old=None):
+    """Build the VI, laid out like the VI `old` where one is given. Returns (how it was laid out, what the composer
+    had to leave out)."""
+    import aixml2vi
+    if old:
+        try:
+            aixml2vi.Composer.keep = lvkeep.Keep(old)
+            return compose(full_xml, vi)
+        except Exception as e:                                # the layout is a nicety, the code is not
+            if "UNSUPPORTED" in str(e):
+                raise
+            if os.environ.get("LV_DEBUG"):
+                traceback.print_exc()
+        finally:
+            aixml2vi.Composer.keep = None
+    aixml2vi.Composer.reserved = {int(u) for u in re.findall(r'\buid="(\d+)"', full_xml)}
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "in.xml"
         src.write_text(full_xml, encoding="utf8")
@@ -108,7 +123,8 @@ def compose(full_xml, vi):
         why = [l for l in lines if "UNSUPPORTED" in l] or lines[-4:] or ["unknown reason"]
         raise Fail("cannot compose: " + "\n".join(why))
     _new_size(vi)
-    return [l for l in so.splitlines() if re.search(r"not composed|skipped comment|left off", l)]
+    kept = [l.split(": ", 1)[1] for l in so.splitlines() if l.startswith("layout: ")]
+    return ", ".join(kept) or "auto layout", [l for l in so.splitlines() if re.search(r"not composed|skipped comment|left off", l)]
 
 
 def _new_size(vi):
@@ -767,8 +783,9 @@ def cmd_write(paths, opt):
                         if not lvtext.PI.search(new):
                             new = _trailers(old, new)
                 if not draft.exists():
-                    notes = compose(new, draft)
+                    laid, notes = compose(new, draft, v if swap else None)
                     notes += _lost(new, draft)
+                    how += f", {laid}" if swap else ""
                 state = "NOT checked in LabVIEW"
                 if lv:
                     state = "LabVIEW accepts it"

@@ -3090,6 +3090,9 @@ def class_private_data(tree, search_dirs, resolver=None):
 
 
 class Composer:
+    keep = None                     # lv-agent patch 7: an lvkeep.Keep, set by lv.py
+    reserved = frozenset()          # lv-agent patch 8: the text's own uids; no part may take one before its owner
+
     def __init__(self, parts_dir):
         self.parts = Parts(parts_dir)
         self.skel = os.path.join(parts_dir, "skeleton")
@@ -3146,7 +3149,7 @@ class Composer:
 
     # ---- uids and types ------------------------------------------------------------------
     def alloc(self):
-        while self.next_uid in self.used_uids:
+        while self.next_uid in self.used_uids or self.next_uid in self.reserved:
             self.next_uid += 1
         self.used_uids.add(self.next_uid)
         return self.next_uid
@@ -15629,6 +15632,8 @@ class Composer:
             self.add_label(el)
         self.tidy_constants()
         self.layout(nets)
+        if self.keep:                                           # lv-agent patch 7: the old VI's layout (lvkeep.py)
+            self.keep(self, nets)
         for hidden, slave in getattr(self, "fb_pairs", []):
             slave.find("bounds").text = hidden.find("bounds").text   # one node on the diagram
             # the hidden node's terminals sit in DIAGRAM coordinates (LabVIEW's: termBounds equal
@@ -15653,6 +15658,8 @@ class Composer:
                 self.bd, self.hotpoints,
                 absolute_owners=[h.get("uid") for h, _ in getattr(self, "fb_pairs", [])])
             self.report.append("wires routed: %d, left generic: %d" % (routed, left))
+            if self.keep:                                       # lv-agent patch 7
+                self.keep.wires()
         self.flat_pair_wires()
         self.bind_typedef_instances()
         self.connector_pane()

@@ -11,6 +11,9 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
 4. A chart's `History Data` gets the strict type that LabVIEW writes; without it LabVIEW called the VI broken.
 5. `move_obj` takes a graph's legend along when the graph moves.
 6. `docs/aixml-reference.md` has a row for `Format Into String`.
+7. `Composer.keep`: `lvkeep.py` puts objects and wires back where the old VI had them, right after the composer's own
+   layout and routing.
+8. `Composer.reserved`: the text's own uids. No part takes one before its owner, so an object keeps its uid.
 9. `vi2aixml.py` calls a loop tunnel indexing by its `TunnelType` only. An inner DCO alone is a plain tunnel: all 94 cases in
    222 VIs had a scalar source.
 11. `lvheap.rebuild` leaves out the compiled code (`VICD`), which pylabview cannot write back. LabVIEW compiles again on load.
