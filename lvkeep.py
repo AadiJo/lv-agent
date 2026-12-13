@@ -490,6 +490,29 @@ class Keep:
             grown += w - (q[3] - q[1])
         return tall, max(rect(f)[3] for f, _, _ in fs), old
 
+    def edge(self, out, ins):
+        """Whether the old VI takes a value out of a flat sequence's frame by its top or bottom edge, and into the next
+        frame the same way: then the composer does not lead it through the frames to the right."""
+        return all(t.get("uid") in self.text and (d := self.heap.dco(t.get("uid"))) is not None and d.get("class") == "seqTun"
+                   for t in (out, *ins))
+
+    def showing(self, s, was, ds):
+        """The frame that the old structure shows is on show."""
+        frames, k = was.find("diagramList"), int(was.findtext("dIdx") or 0)
+        uid = frames[k].get("uid") if frames is not None and k < len(frames) else None
+        k = next((i for i, d in enumerate(ds) if d.owner.get("uid") == uid), None)
+        if k is None or len(ds) < 2:
+            return
+        e = s.find("dIdx")
+        if e is None:
+            e = ET.Element("dIdx")
+            s.insert(list(s).index(s.find("diagramList")), e)
+        e.text = str(k)
+        ours, theirs = s.find("selString"), was.find("selString")
+        if ours is not None and theirs is not None:             # LabVIEW writes the name again, but not its width
+            put(ours, rect(theirs))
+            ours.find("textRec/text").text = theirs.findtext("textRec/text")
+
     def structure(self, s, el, old):
         """Lay out a structure's inside. Returns its height, width and old rectangle."""
         u, was = el.get("uid"), self.heap.full.get(el.get("uid"))
@@ -498,6 +521,7 @@ class Keep:
         if same:
             h, w = old[2] - old[0], old[3] - old[1]
             self.restore(s, was)
+            self.showing(s, was, ds)
             origin = old[:2]
         else:
             places = [p for d in ds for _, e in d.placed if (p := self.old_place(e.get("uid")))]
@@ -580,6 +604,10 @@ class Keep:
         if s.find("contRect") is not None:
             a = rect(s, "contRect")
             put(s, (a[0], a[1], a[2] + dh, a[3] + dw), "contRect")
+        if (label := s.find("selString")) is not None:          # the name of the case, in the middle as LabVIEW has it
+            a = rect(label)
+            x = max((w - a[3] + a[1]) // 2 - 6, 0)
+            put(label, (a[0], x, a[2], x + a[3] - a[1]))
         fixed = {id(d) for (k, _), d in self.now.fixed(s).items() if k == "lTst"}
         for d in {id(d): d for d in (*self.dcos(s), *self.now.fixed(s).values())}.values():
             q = rect(d, "termBounds")
@@ -773,7 +801,7 @@ class Keep:
     def polymorphic(self):
         """The composer calls the instance of a polymorphic VI. Make that a call of the polymorphic VI again, with its
         selector, where the text has the same instance. A property node keeps its options (short or long names, ignore
-        errors). To be called before the composer writes the links."""
+        errors), Bundle By Name its long or short names. To be called before the composer writes the links."""
         back, links = set(), self.main.find("LIbd/Section/BDHP")
         there = {int(o.text, 0): p for p in (links.iter("PUPV") if links is not None else ()) for o in p.iter("Offset")}
         for u, was in self.heap.full.items():
@@ -781,6 +809,9 @@ class Keep:
             if n is not None and el is not None and n.get("class") == was.get("class") and n.get("class") in ("propNode", "invokeNode") \
                     and all(el.get(k) == self.text[u].get(k) for k in ("_name", "fields", "link", "type")):
                 n.find("objFlags").text = was.findtext("objFlags")
+            f = n.find("objFlags") if n is not None and n.get("class") == was.get("class") == "nMux" else None
+            if f is not None:                                   # Bundle By Name: 0x40000 shows the path of a name
+                f.text = str(int(f.text) & ~0x40000 | int(was.findtext("objFlags") or 0) & 0x40000)
             if u not in self.calls or n is None or n.get("class") != "iUse" or link is None or link.get("LinkSaveFlag") != "0" \
                     or self.target(link) not in self.polys or any(el.get(k) != self.text[u].get(k) for k in ("target", "instance")):
                 continue

@@ -14001,12 +14001,12 @@ class Composer:
         self.ends[(el.get("uid"), "out")] = inner_end if d == "in" else outer_end
         self.seq_tuns = getattr(self, "seq_tuns", [])
         self.seq_tuns.append({"seq": seq, "k": next(i for i, x in enumerate(frames) if x[2] is frame_el),
-                              "d": d, "dco": outer.find("dco"), "src": src_net,
+                              "d": d, "dco": outer.find("dco"), "src": src_net, "el": el,
                               "nets": [n for _, n in pairs(el.get("outputs")) if n]})
         self.report.append("Sequence tunnel %s (%s)" % (el.get("_id"), d))
 
     @staticmethod
-    def thread_flat_seq_skips(vi):
+    def thread_flat_seq_skips(vi, keep=None):
         """A value from frame i of a Flat Sequence to frame j > i + 1 is threaded through every
         frame in between, as LabVIEW draws it when a wire is dragged across them: an In and an Out
         tunnel per middle frame, joined inside it. AIXML may write it as one Out tunnel on frame
@@ -14045,6 +14045,8 @@ class Composer:
                                and pat.search(e.get("inputs"))]
                     if not far and not outside:
                         continue
+                    if not far and keep and keep.edge(out, [t for t in tun(frames[i + 1], "In") if src_of(t) == [net]]):
+                        continue        # lv-agent patch 13: the old VI's wire leaves by the top or bottom edge
                     last = len(frames) - 1 if outside else max(j for j, _ in far)
                     hop = net        # the net leaving frame k-1
                     for k in range(i + 1, last + 1):
@@ -14092,7 +14094,7 @@ class Composer:
         for o in [t for t in tuns if t["d"] == "out"]:
             mate = next((i for i in tuns if i["d"] == "in" and i["seq"] is o["seq"] and i["k"] == o["k"] + 1
                          and i["src"] in o["nets"] and i["dco"].get("uid") not in taken), None)
-            if mate is None:
+            if mate is None or self.keep and self.keep.edge(o["el"], [mate["el"]]):
                 continue
             taken.add(mate["dco"].get("uid"))
             for half, other in ((o, mate), (mate, o)):
@@ -15426,7 +15428,7 @@ class Composer:
         self.typedef_binds = []
         self.con_taken = {}
         self.term_label = {}
-        self.thread_flat_seq_skips(vi)
+        self.thread_flat_seq_skips(vi, self.keep)
         elements = []
         labels = []
         for el in self.flatten(vi):
