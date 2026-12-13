@@ -25,6 +25,7 @@ GAP = 24        # between a new object and its neighbours
 EDGE = 12       # between an object and its structure's border
 
 SOURCES = "Constant", "FixedConst", "Control"
+DRAWN = "cosm", "multiCosm", "bigMultiCosm"                   # pictures, frames and lines
 
 
 def rect(e, tag="bounds"):
@@ -113,6 +114,15 @@ class Keep:
                          for p in r.b.main.iter("VICC")}
             self.typedefs = []                                # (object in the new VI, its old link), see link()
             self.decorations = self.drawn(r.b)
+            full = {e.get("uid"): e for e in r.b.bd.iter("SL__arrayElement") if len(e)}
+            self.arrows = {u: (self.part(r.b, a), a.find("attachedObject").get("uid")) for u, e in full.items()
+                           if e.get("class") == "label" and e.find("attachment") is not None
+                           and (a := full.get(e.find("attachment").get("uid"))) is not None and a.find("attachedObject") is not None}
+            self.pictures = {}                                # uid of a diagram -> what is drawn on it, uid -> picture
+            for d in r.b.bd.iter():
+                for p in d.find("zPlaneList") or () if d.get("class") == "diag" else ():
+                    if p.get("class") in DRAWN and p.find("partID") is None:
+                        self.pictures.setdefault(d.get("uid"), {})[p.get("uid")] = self.part(r.b, p)
             calls = [n for n in r.b.bd.iter("SL__arrayElement") if n.get("class") == "polyIUse" and n.find("connectorTM") is not None]
             self.calls = {n.get("uid"): r.b.heap_type_tree(int(lvheap.TYPEID_RE.fullmatch(n.findtext("connectorTM")).group(1))) for n in calls}
             self.selectors = {n.get("uid"): (self.part(r.b, n.find("instanceSelector")), harvest_parts.resolve_types(r.b, n.find("instanceSelector")))
@@ -204,7 +214,7 @@ class Keep:
                     if p.find(".//*[@class='stdSubPanel']") is None:
                         t, l = rect(p)[:2]
                         walk(p.find("partsList"), y + t, x + l)
-                elif p.get("class") in ("cosm", "multiCosm", "bigMultiCosm", "label") and p.find("partID") is None:
+                elif p.get("class") in (*DRAWN, "label") and p.find("partID") is None:
                     d = self.part(b, p)
                     t, l, h, w = rect(d)
                     put(d, (t + y, l + x, h + y, w + x))
@@ -304,11 +314,14 @@ class Keep:
             self.pairs[p["node"].get("uid")] = p["pairs"]
         self.frames = {s.get("uid"): fs for s, fs, _ in getattr(c, "seqs", [])}
         self.done = set()
+        self.same = {}                                        # uid of an old comment, picture or wire -> its uid in the new VI
         self.diagram(c.root, (0, 0))
         self.tunnels()
         self.labels()
         self.panel()
         total = self.kept + self.moved + self.new
+        if n := sum(u not in self.same for ps in self.pictures.values() for u in ps):
+            c.report.append(f"{n} pictures or lines on the diagram left off, with the code around them")
         c.report.append(f"layout: {self.kept} of {total} objects where they were, {self.moved} moved to make room, {self.new} new")
 
     def diagram(self, d, origin):
@@ -323,6 +336,8 @@ class Keep:
                 self.same_size(obj)
             if old and el.tag == "FreeLabel" and el.get("comment") == self.text[u].get("comment"):
                 self.same_text(obj, self.heap.full[u])
+            if old and el.tag == "FreeLabel":
+                self.same[u] = obj.get("uid")
             h, w = lvheap.size_of(obj)
             if obj.get("uid") in self.frames:
                 h, w, old = self.sequence(obj, old)
@@ -341,9 +356,10 @@ class Keep:
             if el.tag not in SOURCES and (h > b - t + 4 or w > r - l + 4):
                 grown.append((id(obj), (t, l, b, r)))
         box = lambda i: (at[i][2], at[i][3], at[i][2] + at[i][4], at[i][3] + at[i][5])
+        pictures = self.hang(d)                               # code may lie on them, so they are in nothing's way
 
         def push(x=None, y=None, by=0, but=()):
-            for i, a in at.items():
+            for i, a in (*at.items(), *pictures.items()):
                 if i not in but and (a[3] >= x if x is not None else a[2] >= y):
                     a[3 if x is not None else 2] += by
 
@@ -365,6 +381,8 @@ class Keep:
         new.sort(key=lambda n: (n[1].tag == "FreeLabel", n[1].tag == "Constant", rect(n[0])[1]))
         for obj, el, h, w in new:
             self.beside(d, obj, el, h, w, at, box, push)
+        for p, _, t, l, h, w in pictures.values():
+            put(p, (t, l, t + h, l + w))
         for i, (obj, el, t, l, h, w) in at.items():
             self.move(obj, el, t, l, h, w)
             if i in want:
@@ -376,6 +394,46 @@ class Keep:
             else:
                 self.moved += 1
         return self.needs([a[2:] for a in at.values()])
+
+    def hang(self, d):
+        """Put the old pictures back on diagram d, behind and in front of what they were. Returns them as diagram() has
+        its objects. The old diagram is the one that most of what d holds was on."""
+        was = [self.heap.home[k][0] for _, el in d.placed if el.get("uid") in self.text
+               and (k := self.terminal.get(el.get("uid"), el.get("uid"))) in self.heap.home]
+        was = max(was, key=was.count) if was else None
+        old = self.pictures.get(was.get("uid"), {}) if was is not None else {}
+        if not old or any(u in self.same for u in old):
+            return {}
+        name, out, after = {o.get("uid"): el.get("uid") for o, el in d.placed}, {}, None
+        for p in reversed(was.find("zPlaneList")):            # front to back, so from the back
+            here = next((i for i, o in enumerate(d.z) if p.get("uid") in (o.get("uid"), name.get(o.get("uid")))), None)
+            if p.get("uid") in old:
+                new = self.own(self.c, (old[p.get("uid")], []))
+                self.same[p.get("uid")] = new.get("uid")
+                d.z.insert(len(d.z) if after is None else list(d.z).index(after), new)
+                out[id(new)] = [new, None, *rect(new)[:2], *lvheap.size_of(new)]
+                after = new
+            elif here is not None:
+                after = d.z[here]
+        return out
+
+    def tie(self):
+        """Draw the arrow of each comment to what it is about again, where that is still there."""
+        home = {o.get("uid"): (d.find("zPlaneList"), o) for d in self.c.bd.iter() if d.get("class") == "diag"
+                for o in d.find("zPlaneList") or () if o.get("class") == "label"}
+        for u, (arrow, to) in self.arrows.items():
+            z, lab = home.get(self.same.get(u), (None, None))
+            if lab is None:
+                continue
+            was, now = self.heap.full.get(to), self.now.full.get(to)
+            to = self.same.get(to) or (to if now is not None and was.get("class") == now.get("class") else None)
+            if to is None:
+                self.c.report.append(f"the arrow of comment {u} left off")
+                continue
+            new = self.own(self.c, (arrow, []))
+            new.find("attachedObject").set("uid", to)
+            z.insert(0, new)
+            ET.SubElement(lab, "attachment", {"uid": new.get("uid")})
 
     @staticmethod
     def needs(places):
@@ -944,7 +1002,7 @@ class Keep:
                 who = [self.owner.get(t) for t in ts]
                 at = [hot(self.heap, t) for t in ts]
                 if None not in who and None not in at and len(ts) > 1:
-                    old.setdefault(tuple(sorted(who)), []).append((who, at, s.findtext("compressedWireTable"), s.find("label")))
+                    old.setdefault(tuple(sorted(who)), []).append((who, at, s.findtext("compressedWireTable"), s.find("label"), s.get("uid")))
         n = 0
         for s in self.c.bd.iter("SL__arrayElement"):
             if s.get("class") != "signal" or s.find("termList") is None:
@@ -965,6 +1023,8 @@ class Keep:
                     if table and not (len(ends) > 2 and any(off)) and (best is None or abs(off[0]) + abs(off[1]) < best[0]):
                         best = abs(off[0]) + abs(off[1]), order, table
                         lab = one
+            if lab:
+                self.same[lab[4]] = s.get("uid")
             if lab and lab[3] is not None:                    # it goes along with the wire's first end
                 (y, x), (b, a) = at[who.index(lab[0][0])], lab[1][0]
                 own = self.own(self.c, (lab[3], []))
@@ -974,6 +1034,7 @@ class Keep:
                 s.find("termList")[:] = [ends[i] for i in best[1]]
                 s.find("compressedWireTable").text = best[2]
                 n += 1
+        self.tie()
         self.c.report.append(f"layout: {n} wires as they were")
         return n
 

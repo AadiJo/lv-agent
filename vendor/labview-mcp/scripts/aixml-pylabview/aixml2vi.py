@@ -2092,14 +2092,20 @@ def _cluster_frame_of(arr, up):
     """An array's place in the document of the cluster pane it is a field of - own top-left minus
     the pane's docBounds plus the pane's top-left, the frame set_array_anchors places it in - or
     None when it is no cluster's field."""
-    e = up.get(arr)
+    e, off = up.get(arr), (0, 0)
     while e is not None:
         cls = e.get("class") or ""
+        if cls == "typeDef" and e.tag != "ddo":     # lv-agent patch 12
+            dt, dl = lvheap.parse_bounds(e.findtext("bounds"))[:2]
+            off = off[0] + dt, off[1] + dl
+            e = up.get(e)
+            continue
         if cls == "stdClust":
             doc = e.find("paneHierarchy/docBounds")
             if doc is None:
                 return None
             t, l = lvheap.parse_bounds(arr.findtext("bounds"))[:2]
+            t, l = t + off[0], l + off[1]
             dt, dl = lvheap.parse_bounds(doc.text)[:2]
             pt, pl = lvheap.parse_bounds(e.findtext("paneHierarchy/bounds") or "(0, 0, 0, 0)")[:2]
             return (t - dt + pt, l - dl + pl)
@@ -8030,6 +8036,10 @@ class Composer:
                 # since 2026-10-15); composed as Stop if True, such a loop ran inverted
                 flags = ltst.find("objFlags")
                 flags.text = str(int(flags.text or 0) & ~LOOP_STOP_IF_TRUE)
+                # lv-agent patch 14: the picture number too, or LabVIEW draws the red Stop if True
+                # (41 loops of real VIs: 192 on every Stop if True, none on a Continue if True)
+                if ltst.find("termBMPs") is not None:
+                    ltst.remove(ltst.find("termBMPs"))
         lmax_outer = lmax_inner = None
         if loop.find("loopLimitDCO") is not None:
             lmax_uid = loop.find("loopLimitDCO").get("uid")
@@ -15911,6 +15921,10 @@ class Composer:
                         if cls == "Class0186":
                             k = (k[0], max(0, k[1] - 1))
                         break
+                    if cls == "typeDef":    # lv-agent patch 12: a typedef's holder is a box around the object
+                        ht, hl = lvheap.parse_bounds(e.findtext("bounds"))[:2]
+                        t, l = t + ht, l + hl
+                        continue
                     if e.tag == "ddo" or cls in ("stdMeasureData", "indArr"):
                         break               # inside another data object: no measured frame
                     if cls == "bDConstDCO":
@@ -15943,7 +15957,7 @@ class Composer:
         in a loop included (2026-10-12)."""
         marked = [e for e in heap.iter() if e.get(self.CLUSTER_ORIGIN) is not None]
         for clus in marked:
-            clus.attrib.pop(self.CLUSTER_ORIGIN)
+            own = clus.attrib.pop(self.CLUSTER_ORIGIN) == "own"      # lv-agent patch 12: it was right where it was
             pane = clus.find("paneHierarchy")
             if heap is self.fp or pane is None or pane.find("origin") is None:
                 continue
@@ -15957,7 +15971,8 @@ class Composer:
                     at_, al_ = lvheap.parse_bounds(e.findtext("bounds"))[:2]
                     t, l = t + at_, l + al_
                     continue
-                if e.get("class") == "stdMeasureData" and e.find("bounds") is not None:
+                if e.get("class") in ("stdMeasureData", "typeDef") and e.find("bounds") is not None:
+                    # (typeDef: lv-agent patch 12, a typedef's holder is a box around the object)
                     # the cluster inside a WAVEFORM element sits at the waveform's place in the
                     # array: NI's build of a one-constant probe, element (3, 63) in an array at
                     # (190, 294), carries docBounds (-193, -357) (2026-10-30)
@@ -15984,6 +15999,8 @@ class Composer:
             doc = pane.find("docBounds")
             dt, dl = lvheap.parse_bounds(doc.text)[:2]
             dy, dx = -frame[0] - dt, -frame[1] - dl
+            if own and not dy and not dx:
+                continue
             _shift_bounds(doc, dy, dx)
             for f in pane.find("zPlaneList"):
                 _shift_bounds(f.find("bounds"), dy, dx)
@@ -15994,6 +16011,12 @@ class Composer:
             for s in clus.findall("savedSize"):
                 # ...and so is the cluster's own, which NI writes equal to docBounds
                 _shift_bounds(s, dy, dx)
+            if own:                                                  # its scroll position moves with it
+                for tag in ("origin", "minPaneSize"):
+                    if pane.find(tag) is not None:
+                        h, v = (int(n) for n in pane.findtext(tag).strip("() ").split(","))
+                        pane.find(tag).text = "(%d, %d)" % (h + dx, v + dy)
+                continue
             dt, dl = dt + dy, dl + dx
             pt, pl, pbt, pr = lvheap.parse_bounds(pane.findtext("bounds"))
             oh = dl - pl - (pr - pl + 6) // 2
@@ -16135,7 +16158,8 @@ class Composer:
             self.keep.decorate()
             self.keep.polymorphic()
         self.renumber_piccs()
-        self.fit_diagram_view()
+        if not self.keep:  # lv-agent patch 16: an edited VI keeps the old view
+            self.fit_diagram_view()
         self.count_bound_nodes()
         pane = next((e for e in self.fp.iter() if e.get("class") == "pane"), None)
         if getattr(self, "facade_lib", None) and pane is not None and pane.find("paneFlags") is not None:
