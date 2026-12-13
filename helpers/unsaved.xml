@@ -1,0 +1,4 @@
+<VI _name="unsaved.vi" description="Paths of the VIs with unsaved changes, in every project.">
+ <Node _name="Property Node" type="{LV.Application}" fields="read+App.AllDirtyVIsAndLibs" uid="10" inputs="reference:,error in (no error):" outputs="reference out:,error out:,App.AllDirtyVIsAndLibs"/>
+ <Indicator _name="unsaved" type="array{path}" uid="11" value="[]" in="10"/>
+</VI>

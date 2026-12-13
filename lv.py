@@ -14,6 +14,7 @@
                                                          "panel UID X,Y"     a control on the front panel
                                                          "route WIRE [X | X,Y ...]"  automatic, or through these points
                                                          "clean"             LabVIEW's Clean Up Diagram
+  lv refresh X.vi|DIR... [--discard] | --cache           make the LabVIEW the user has open reload files from disk
   lv find  TEXT...                                       terminals of a node, path and pane of a subVI
   lv diff  A.vi B.vi
 
@@ -302,6 +303,12 @@ class LabVIEW_:
             v.SaveInstrument()
         self.call(go)
 
+    def busy(self, vi):
+        """Stop when the open LabVIEW holds the VI in a state that a write would destroy."""
+        if self.before and (why := next((m[2] for m in self.in_memory([vi]) if m[2]), "")):
+            raise Fail(f"{why} in LabVIEW, nothing written. " + ("Stop it there first." if "running" in why else
+                       "Save it there, or drop the changes with lv refresh --discard."))
+
     def errors(self, vi):
         """None when LabVIEW would run the VI, else the lines of its Error List."""
         helper = _helper("errors")
@@ -351,6 +358,60 @@ class LabVIEW_:
                         v.Abort()
             return end, got
         return self.call(go, seconds + 60)
+
+    def in_memory(self, vis):
+        """(vi, its reference there, why it must be left alone or "") for each copy of the VIs that LabVIEW has loaded.
+        A VI open from a project is another copy than the one opened on its own."""
+        want = {}
+        for v in vis:
+            want.setdefault(v.name.lower(), []).append(v)
+        helper, edited, norm = _helper("unsaved"), _helper("edited"), lambda p: os.path.normcase(str(p))
+
+        def go(app):
+            unsaved = {norm(p) for p in _ask(app, helper, {}, "unsaved")[0] or ()}
+
+            def state(place, ref, v):
+                if ref.ExecState > 1:
+                    return "is running"
+                if norm(v) not in unsaved:
+                    return ""
+                # a VI that LabVIEW compiled when it loaded it stays on that list, even after a save
+                recompiled = place is app and not _ask(app, edited, {"path": str(v)}, "edited")[0]
+                return "recompiled" if recompiled else "has unsaved changes"
+            found = []
+            for place in (app, *(p.Application for p in app.AllProjects or ())):
+                place._FlagAsMethod("GetVIReference")
+                for name in place.ExportedVIs or ():
+                    for v in want.get(name.rpartition(":")[2].lower(), ()):
+                        with contextlib.suppress(Fail):  # another file of that name is the one in memory
+                            ref = _open(place, v)
+                            if norm(ref.Path) == norm(v):
+                                found.append((v, ref, state(place, ref, v)))
+            return found
+        return [(v, ref, why if why != "recompiled" else "has unsaved changes" if self._moved(v) else "") for v, ref, why in self.call(go)]
+
+    def _moved(self, vi):
+        """Is an object or wire of the VI in memory elsewhere than in its file? LabVIEW does not count a move by a script
+        as an edit, so this looks for itself."""
+        copy = vi.with_name(f"{vi.stem}.lv-saved.vi")
+        try:
+            shutil.copyfile(vi, copy)
+            s, at = _layout(self, copy)
+            return self.geometry(vi, list(at)) != at
+        finally:
+            self.call(lambda app: None)  # LabVIEW has let go of the copy
+            _drop(copy)
+
+    def reload(self, found):
+        def go(app):
+            # twice: the first load compiles, which LabVIEW counts as an unsaved change, the second takes it from the cache
+            for v, ref, _ in found * 2:
+                try:
+                    ref.Revert()
+                except Exception as e:
+                    raise Fail(f"LabVIEW did not reload {v.name}: {_why(e)}") from None
+        self.call(go)
+
 
 def _helper(name, **places):
     """One of the VIs in helpers/, composed when it is first needed. `places` fill the @NAME@s in its text."""
@@ -636,18 +697,29 @@ def _is_global(vi):
 def _swap(lv, draft, v):
     """Put the draft in place. When that breaks a VI that calls this one, put the old file back."""
     callers = [c for c in _callers(v) if lv.errors(c) is None]
+    reload = lambda: lv.before and lv.reload(lv.in_memory([v]))
     old = v.with_name(f"{v.stem}.lv-old")
     os.replace(v, old)
     try:
         os.replace(draft, v)
+        reload()
         broken = {c.name: e for c in callers if (e := lv.errors(c))}
         if broken:
             raise Fail("it would break its callers, nothing written:\n  " + "\n  ".join(f"{n}: {'; '.join(e[:3])}" for n, e in broken.items()))
     except BaseException:
         os.replace(old, v)
+        reload()
         raise
     old.unlink()
     return len(callers)
+
+
+def _put(lv, draft, v):
+    """Put a draft with the same code in place."""
+    os.replace(draft, v)
+    if lv and lv.before:
+        lv.reload(lv.in_memory([v]))
+        lv.call(lambda app: _open(app, v).ExecState and None)  # compiled now, else it has unsaved changes when the user opens it
 
 
 def cmd_write(paths, opt):
@@ -666,6 +738,8 @@ def cmd_write(paths, opt):
                 new = from_compact(x.read_text(encoding="utf8"), v)
                 how, swap, notes = "new", False, []
                 if v.exists():
+                    if lv:
+                        lv.busy(v)
                     old = read_full(v)
                     changed = _only_constants(old, new)
                     if changed == []:
@@ -695,7 +769,7 @@ def cmd_write(paths, opt):
                     if n := _swap(lv, draft, v):
                         state += f", and so are its {n} caller(s)" if "accepts" in state else ""
                 else:
-                    os.replace(draft, v)
+                    _put(lv, draft, v)
                 print(f"{v.name}: {how}, {state} ({time.perf_counter() - t:.1f} s)", *notes, sep="\n  note: ")
             except (Fail, ValueError, OSError, ET.ParseError) as e:
                 bad = 1
@@ -790,6 +864,7 @@ def cmd_layout(args, opt):
     code = lambda f: to_compact(read_full(f), f).partition(">")[2]  # without the name of the file
     with LabVIEW_() as lv:
         try:
+            lv.busy(v)
             before = lv.errors(v)
             shutil.copyfile(v, draft)
             spaced = [w.uid for w in s.wires] if any(name == "space" for name, _ in steps) else []
@@ -827,7 +902,7 @@ def cmd_layout(args, opt):
             if png := opt.get("-o"):
                 lv.see(draft, diagram=win(png))
             out = list(lvlayout.outside(draft, [x["uid"] for name, x in steps if name == "move"]))
-            os.replace(draft, v)
+            _put(lv, draft, v)
         finally:
             _drop(draft)
     print(f"{v.name}: {len(ops)} layout change(s), same code" + (f", {win(opt['-o'])}" if opt.get("-o") else ""))
@@ -987,6 +1062,28 @@ def _see_piece(vi, uid, to):
         else:
             im.crop(crop).save(to)
     print(to)
+
+
+def cmd_refresh(paths, opt):
+    if not _labview_pids():
+        print("LabVIEW is not open: nothing holds an old copy, the next start reads the files from disk")
+        return 0
+    bad = 0
+    with LabVIEW_() as lv:
+        if opt.get("--cache"):
+            lv.call(lambda app: (app._FlagAsMethod("ClearUserAndLVAddonsCompiledObjectCache"), app.ClearUserAndLVAddonsCompiledObjectCache()))
+            print("compiled object cache cleared, LabVIEW recompiles each VI when it next loads it")
+        found = lv.in_memory(list(_vis(paths)))
+        for f in found:
+            if f[2] and not (opt.get("--discard") and "unsaved" in f[2]):
+                bad = 1
+                print(f"{f[0]}: {f[2]} in LabVIEW, left alone" + (" (--discard drops them)" if "unsaved" in f[2] else ""))
+            else:
+                lv.reload([f])
+                print(f"{f[0]}: reloaded")
+        if paths and not found:
+            print("none of these VIs is in memory")
+    return bad
 
 
 def _library_vis():
