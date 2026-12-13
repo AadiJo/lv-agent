@@ -1,0 +1,11 @@
+<VI _name="space.vi" description="Ctrl+drag. uid is the root diagram: on an inner one LabVIEW pushes nodes under the border instead of growing the structure.">
+ <Control _name="path" type="path" uid="1" value=""/>
+ <Control _name="uid" type="int32" uid="2" value="0"/>
+ <Node _name="Open VI Reference" uid="3" inputs="vi path:1,error in (no error):" outputs="vi reference,error out"/>
+ <Call target="UID to GObject Reference.vi" uid="4" inputs="Owning VI:3.vi reference,UID:2,error in (no error):3.error out" outputs="error out,dup Owning VI:,GObject"/>
+ <Constant type="ref{LV.Diagram}" uid="6" value=""/>
+ <Node _name="To More Specific Class" uid="7" inputs="target class:6,reference:4.GObject,error in:4.error out" outputs="specific class reference,error out"/>
+ <Control _name="to" type="cluster{int16.Left,int16.Top,int16.Right,int16.Bottom}" uid="5" value="[0,0,0,0]"/>
+ <Node _name="Invoke Node" uid="20" target="MakeSpace" type="{LV.Diagram}" inputs="reference:7.specific class reference,error in (no error):7.error out,Rect:5" outputs="reference out:,error out"/>
+ <Indicator _name="error" type="cluster{bool.status,int32.code,string.source}" uid="99" value="[false,0,]" in="20.error out"/>
+</VI>

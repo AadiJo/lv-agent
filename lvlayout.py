@@ -1,0 +1,249 @@
+"""Where things are on a block diagram, read from and written into the VI file. No LabVIEW here.
+
+A wire is named as in the text: by its source, `uid` or `uid.output`. Points are absolute diagram pixels.
+"""
+import tempfile
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+
+import lvheap
+
+N, S, W, E = (0, -1), (0, 1), (-1, 0), (1, 0)
+START = {N: 1, W: 2, S: 4, E: 8}
+
+
+@dataclass
+class Wire:
+    uid: int
+    name: str
+    sinks: list
+
+
+@dataclass
+class Scene:
+    """The elements of the text with the uids that LabVIEW knows them by on the diagram."""
+    root: ET.Element
+    diagram: int                                    # uid of the root diagram
+    terminal: dict = field(default_factory=dict)    # uid of a control -> uid of its terminal
+    wires: list = field(default_factory=list)
+
+
+def scene(vi):
+    import vi2aixml
+    with tempfile.TemporaryDirectory() as tmp:
+        r = vi2aixml.Reader(lvheap.extract(str(vi), tmp), vi_path=str(vi))
+        s = Scene(r.read(), int(r.b.bd.find("root").get("uid")))
+    owner = {u: o for u, o in r.term_owner.items() if o is not vi2aixml.IGNORED}
+    fp = {t.get("uid") for t in r.b.bd.iter("SL__arrayElement") if t.get("class") == "fPTerm"}
+    s.terminal = {o[0].get("uid"): int(u) for u, o in owner.items() if u in fp}
+    for d in r.diags:
+        for sig in d.find("signalList") if d.find("signalList") is not None else ():
+            ends = [t.get("uid") for t in sig.find("termList")]
+            if net := next((r.term_net[u] for u in ends if u in r.term_net), None):
+                s.wires.append(Wire(int(sig.get("uid")), net, [owner[u][0].get("uid") for u in ends if u in owner and owner[u][2]]))
+    count = {}
+    for w in s.wires:
+        count.setdefault(w.name.partition(".")[0], []).append(w)
+    for uid, ws in count.items():
+        if len(ws) == 1:
+            ws[0].name = uid
+    return s
+
+
+def paths(joints):
+    """Corners of a wire from its source to each end, out of the numbers of LabVIEW's Joints[]: x, y, kind, links and
+    the index of the next joint up, down, left and right. A later path starts at the branch point it leaves from."""
+    js = [joints[i:i + 8] for i in range(0, len(joints), 8)]
+    if not js:
+        return []
+    out, seen = [], set()
+
+    def go(i, line):
+        seen.add(i)
+        line.append(tuple(js[i][:2]))
+        rest = [n for n in js[i][4:] if n >= 0 and n not in seen]
+        ends = not rest or i and js[i][2]                     # a wire can run on through a terminal
+        if ends:
+            out.append(line)
+        for k, n in enumerate(rest):
+            go(n, line if k == 0 and not ends else [tuple(js[i][:2])])
+    go(0, [])
+    return [[p for k, p in enumerate(l) if k in (0, len(l) - 1) or not _straight(l[k - 1], p, l[k + 1])] for l in out]
+
+
+def _straight(a, b, c):
+    return a[0] == b[0] == c[0] or a[1] == b[1] == c[1]
+
+
+def through(src, corners, end):
+    """The right-angled line from src through the corners to end. It leaves and arrives level where it can."""
+    line = [src]
+    for p in corners:
+        if p[0] != line[-1][0] and p[1] != line[-1][1]:
+            line.append((p[0], line[-1][1]))
+        line.append(p)
+    a, b = line[-1], end
+    if a[0] != b[0] and a[1] != b[1]:
+        if len(line) > 1 and line[-2][0] == a[0]:  # it came vertically: level, vertical, level
+            mid = (a[0] + b[0]) // 2
+            line += [(mid, a[1]), (mid, b[1])]
+        else:
+            line.append((a[0], b[1]))
+    line.append(b)
+    line = [p for k, p in enumerate(line) if k == 0 or p != line[k - 1]]
+    k = 1
+    while k < len(line) - 1:
+        if _straight(*line[k - 1:k + 2]):
+            del line[k]
+        else:
+            k += 1
+    return line
+
+
+def two_ended(line):
+    """The wire table of one line: joints, first direction, then a direction and a length per middle segment."""
+    size = lambda a, b: abs(a[0] - b[0]) + abs(a[1] - b[1])
+    num = lambda v: f"{v:02X}" if v < 255 else f"FF{v:04X}"
+    steps = list(zip(line, line[1:]))
+    way = [((b[0] > a[0]) - (b[0] < a[0]), (b[1] > a[1]) - (b[1] < a[1])) for a, b in steps]
+    return (f"{len(line):02X}{START[way[0]]:02X}" + "".join("01" if d in (N, W) else "00" for d in way[1:])
+            + "".join(num(size(*s)) for s in steps[:-1]))
+
+
+def table(src, ends, corners):
+    """The wire table from src to its ends. One number: the column of the vertical part, any wire. Points: one end only."""
+    import wire_tree
+    if len(ends) == 1:
+        if isinstance(corners, int):
+            corners = [(corners, src[1]), (corners, ends[0][1])]
+        return two_ended(through(src, corners, ends[0]))
+    if not isinstance(corners, int):
+        raise ValueError("a wire with several ends takes one number, the x of its vertical part")
+    t = wire_tree.encode([(y - src[1], x - src[0]) for x, y in ends], corners - src[0])
+    if not t:
+        left, right = src[0] + 1, min(x for x, _ in ends) - 1
+        raise ValueError(f"x={corners} does not work, " + (f"it can be {left} to {right}" if left <= right else "an end lies left of the source. Use the automatic route"))
+    return t
+
+
+def _overshoots(lines):
+    """Whether a wire from left to right runs past its last end, or back past its source."""
+    left, right = lines[0][0][0], [l[-1][0] for l in lines]
+    xs = [x for l in lines for x, _ in l]
+    return left < min(right) and (max(xs) > max(right) or min(xs) < left)
+
+
+def detour(before, after):
+    """LabVIEW's make-space sends some wires past their target and back. For such a wire, its source, its ends and the
+    column that keeps the old distance from the vertical part to the first end. None for a wire that is fine."""
+    old, new = paths(before), paths(after)
+    if not (old and new and _overshoots(new)) or _overshoots(old):
+        return None
+    src, ends = new[0][0], [l[-1] for l in new]
+    end, near = old[0][-1][0], min(x for x, _ in ends)
+    col = next((x for (x, _), (x2, _) in reversed(list(zip(old[0], old[0][1:]))) if x == x2), (old[0][0][0] + end) // 2)
+    return src, ends, min(max(ends[0][0] - (end - col), src[0] + 1), near - 1)
+
+
+def set_tables(vi, tables):
+    """Write wire tables, by signal uid, into the VI."""
+    with tempfile.TemporaryDirectory() as tmp:
+        main = lvheap.extract(str(vi), tmp)
+        heap = main[:-4] + "_BDHb.xml"
+        tree = ET.parse(heap)
+        for s in tree.getroot().iter("SL__arrayElement"):
+            if s.get("class") == "signal" and int(s.get("uid")) in tables:
+                s.find("compressedWireTable").text = tables[int(s.get("uid"))]
+        tree.write(heap, encoding="utf-8", xml_declaration=True)
+        lvheap.rebuild(main, str(vi))
+
+
+def outside(vi, uids):
+    """Which of these objects stick out of the structure that holds them."""
+    import lvkeep
+    with tempfile.TemporaryDirectory() as tmp:
+        heap = lvkeep.Heap(ET.parse(lvheap.extract(str(vi), tmp)[:-4] + "_BDHb.xml").getroot())
+    holder = {d.get("uid"): s for s in heap.full.values() if s.find("bounds") is not None for d in s.findall("diagramList/*")}
+    for u in uids:
+        diagram = heap.home.get(str(u), (None,))[0]           # None: a control on the panel
+        s = holder.get(diagram.get("uid")) if diagram is not None else None
+        if s is not None:
+            (t, l, b, r), (top, left, bottom, right) = lvkeep.rect(heap.full[str(u)]), lvkeep.rect(s)
+            if t < 0 or l < 0 or b > bottom - top or r > right - left:
+                yield u
+
+
+# ---- a picture of one piece ----------------------------------------------------------------------------------------
+
+def show(vi, uid):
+    """Turn every case, sequence and event structure around the element so that its frame is on show, in the file itself.
+    Returns (the element's rectangle, the rectangles of all that the root diagram draws, its wires, is it a structure)."""
+    import lvkeep
+    s = scene(vi)
+    with tempfile.TemporaryDirectory() as tmp:
+        main = lvheap.extract(str(vi), tmp)
+        path = main[:-4] + "_BDHb.xml"
+        tree = ET.parse(path)
+        heap = lvkeep.Heap(tree.getroot())
+        up = {heap.full[c.get("uid")]: e for e in heap.full.values() for c in _under(e, heap.full)}
+        e = heap.full.get(str(s.terminal.get(str(uid), uid)))
+        while e is not None and e.get("class") != "diag" and e.find("bounds") is None:
+            e = up.get(e)                                     # a tunnel, a shift register: the structure it belongs to
+        if e is None or e.get("class") == "diag" and int(e.get("uid")) == s.diagram:
+            raise ValueError(f"no element {uid} on the diagram. Take the uid from lv read.")
+        target, turned, at = e, False, e
+        while at in up:
+            owner = up[at]
+            frames = owner.find("diagramList")
+            if at.get("class") == "diag" and frames is not None and owner.find("dIdx") is not None:
+                k = [f.get("uid") for f in frames].index(at.get("uid"))
+                turned |= owner.findtext("dIdx") != str(k)
+                owner.find("dIdx").text = str(k)
+            at = owner
+        if turned:
+            tree.write(path, encoding="utf-8", xml_declaration=True)
+            lvheap.rebuild(main, str(vi))
+    if target.get("class") == "diag":
+        target = up[target]
+    r, (y, x) = lvkeep.rect(target), heap.home[target.get("uid")][1]
+    wires = [int(w.get("uid")) for w in tree.getroot().findall("root/signalList/SL__arrayElement")]
+    box = r[0] + y, r[1] + x, r[2] + y, r[3] + x
+    return box, _drawn(heap, tree.getroot().find("root")), wires, target.find("diagramList") is not None
+
+
+def _under(e, full):
+    """The elements with a uid right below e, where they are written out in full."""
+    for c in e:
+        if c.get("uid"):
+            if full[c.get("uid")] is c:
+                yield c
+        else:
+            yield from _under(c, full)
+
+
+def _drawn(heap, root):
+    import lvkeep
+    out = []
+
+    def go(e, y, x):
+        e = heap.full.get(e.get("uid"), e)
+        label = e.get("class") == "label"
+        if e.find("bounds") is None or label and int(e.findtext("objFlags") or 0) & 8:
+            return                                            # a hidden label
+        t, l, b, r = lvkeep.rect(e)
+        if e.get("class") != "sRN":
+            y, x = y + t, x + l
+            if e.get("class") not in ("attachment", "sequenceFrame"):  # LabVIEW leaves old numbers in these
+                out.append((y, x, y + b - t, x + r - l))
+        for c in e:
+            if c.tag == "label" or c.get("class") == "label":
+                go(c, y, x)
+            for term in c if c.tag == "termList" else ():
+                if term.get("class") == "fPTerm":
+                    go(term, y, x)
+                if (ddo := term.find("dco/ddo")) is not None:
+                    go(ddo, y, x)
+    for name in ("zPlaneList", "nodeList"):
+        for e in root.find(name) if root.find(name) is not None else ():
+            go(e, 0, 0)
+    return out

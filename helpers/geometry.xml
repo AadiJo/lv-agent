@@ -1,0 +1,23 @@
+<VI _name="geometry.vi" description="Absolute position and size of each object, and the joints of those that are wires.">
+ <Control _name="path" type="path" uid="1" value=""/>
+ <Control _name="uids" type="array{int32}" uid="2" value="[]"/>
+ <Node _name="Open VI Reference" uid="3" inputs="vi path:1,error in (no error):" outputs="vi reference,error out"/>
+ <Constant type="ref{LV.Wire}" uid="6" value=""/>
+ <Structure _name="For Loop" uid="10" label="one object per turn">
+  <Tunnel _id="In1" uid="11" mode="index" in="2"/>
+  <Tunnel _id="In2" uid="12" in="3.vi reference"/>
+  <Tunnel _id="In3" uid="13" in="3.error out"/>
+  <Tunnel _id="In4" uid="14" in="6"/>
+  <Call target="UID to GObject Reference.vi" uid="20" inputs="Owning VI:12,UID:11,error in (no error):13" outputs="error out,dup Owning VI:,GObject"/>
+  <Node _name="Property Node" type="{LV.GObject}" fields="read+Position,read+Bounds" uid="21" inputs="reference:20.GObject,error in (no error):20.error out" outputs="reference out:,error out:,Position,Bounds"/>
+  <Node _name="To More Specific Class" uid="22" inputs="target class:14,reference:20.GObject,error in:20.error out" outputs="specific class reference,error out"/>
+  <Node _name="Property Node" type="{LV.Wire}" fields="read+Joints[]" uid="23" inputs="reference:22.specific class reference,error in (no error):22.error out" outputs="reference out:,error out:,Joints[]"/>
+  <Node _name="Flatten To XML" uid="24" inputs="anything:23.Joints[]" outputs="xml string"/>
+  <Tunnel _id="Out1" uid="31" mode="index" in="21.Position"/>
+  <Tunnel _id="Out2" uid="32" mode="index" in="21.Bounds"/>
+  <Tunnel _id="Out3" uid="33" mode="index" in="24"/>
+ </Structure>
+ <Indicator _name="position" type="array{cluster{int32.Left,int32.Top}}" uid="40" value="" in="31"/>
+ <Indicator _name="size" type="array{cluster{int32.Width,int32.Height}}" uid="41" value="" in="32"/>
+ <Indicator _name="joints" type="array{string}" uid="42" value="[]" in="33"/>
+</VI>

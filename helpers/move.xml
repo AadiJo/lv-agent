@@ -1,0 +1,9 @@
+<VI _name="move.vi" description="Moves an object of the diagram or the panel to an absolute position.">
+ <Control _name="path" type="path" uid="1" value=""/>
+ <Control _name="uid" type="int32" uid="2" value="0"/>
+ <Node _name="Open VI Reference" uid="3" inputs="vi path:1,error in (no error):" outputs="vi reference,error out"/>
+ <Call target="UID to GObject Reference.vi" uid="4" inputs="Owning VI:3.vi reference,UID:2,error in (no error):3.error out" outputs="error out,dup Owning VI:,GObject"/>
+ <Control _name="to" type="cluster{int32.Left,int32.Top}" uid="5" value="[0,0]"/>
+ <Node _name="Invoke Node" uid="20" target="Move" type="{LV.GObject}" inputs="reference:4.GObject,error in (no error):4.error out,position:5,owner:,duplicate:" outputs="reference out:,error out"/>
+ <Indicator _name="error" type="cluster{bool.status,int32.code,string.source}" uid="99" value="[false,0,]" in="20.error out"/>
+</VI>

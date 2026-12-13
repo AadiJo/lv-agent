@@ -1,0 +1,6 @@
+<VI _name="clean.vi" description="Clean Up Diagram.">
+ <Control _name="path" type="path" uid="1" value=""/>
+ <Node _name="Open VI Reference" uid="3" inputs="vi path:1,error in (no error):" outputs="vi reference,error out"/>
+ <Node _name="Invoke Node" uid="20" target="BD.CleanUp" type="{LV.VI}" inputs="reference:3.vi reference,error in (no error):3.error out" outputs="reference out:,error out"/>
+ <Indicator _name="error" type="cluster{bool.status,int32.code,string.source}" uid="99" value="[false,0,]" in="20.error out"/>
+</VI>

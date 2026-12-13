@@ -6,7 +6,14 @@
   lv run   X.vi ["control=json" ...] [--seconds N] [--probe UID[.TERMINAL]]... [--png FILE] [--data FILE]
                                                          run it, print indicators, charts and probes as JSON;
                                                          a VI still running after N s (30) is read, then stopped
-  lv see   X.vi [--diagram] [-o FILE.png]                picture of the front panel or of the diagram
+  lv see   X.vi [--diagram | --under UID] [-o FILE.png]  picture of the front panel, of the diagram, or of one piece:
+                                                         a structure, a frame (shown even when hidden), a node
+  lv layout X.vi ["OP ..." ...] [-o FILE.png]            where each object and wire is; with operations, change that:
+                                                         "space X,Y DX,DY"   Ctrl+drag, negative closes a gap
+                                                         "move UID X,Y"      on the diagram, a control's terminal too
+                                                         "panel UID X,Y"     a control on the front panel
+                                                         "route WIRE [X | X,Y ...]"  automatic, or through these points
+                                                         "clean"             LabVIEW's Clean Up Diagram
   lv find  TEXT...                                       terminals of a node, path and pane of a subVI
   lv diff  A.vi B.vi
 
@@ -272,6 +279,28 @@ class LabVIEW_:
                 break
             time.sleep(0.1)
         self.lock.close()
+
+    def geometry(self, vi, uids):
+        """uid -> (x, y, width, height, joints)"""
+        helper = _helper("geometry")
+
+        def go(app):
+            got = _ask(app, helper, {"path": str(vi), "uids": uids}, "position", "size", "joints")
+            return {u: (*p, *s, [int(n) for n in re.findall(r"<Val>(-?\d+)</Val>", j)]) for u, p, s, j in zip(uids, *got)}
+        return self.call(go)
+
+    def arrange(self, vi, steps):
+        """Run layout steps, (helper, its inputs), on the VI and save it."""
+        helpers = [_helper(name) for name, _ in steps]
+
+        def go(app):
+            v = _open(app, vi)
+            for h, (name, inputs) in zip(helpers, steps):
+                failed, code, source = _ask(app, h, {"path": str(vi)} | {k: _variants(x) for k, x in inputs.items()}, "error")[0]
+                if failed:
+                    raise Fail(f"LabVIEW refuses {name} {inputs}: {code} {source}")
+            v.SaveInstrument()
+        self.call(go)
 
     def errors(self, vi):
         """None when LabVIEW would run the VI, else the lines of its Error List."""
@@ -676,6 +705,136 @@ def cmd_write(paths, opt):
     return bad
 
 
+def _layout(lv, vi):
+    """(what is on the diagram, uid -> geometry)"""
+    import lvlayout
+    s = lvlayout.scene(vi)
+    uids = [int(u) for u in _elements(s.root) if u.isdigit()]
+    return s, lv.geometry(vi, [*uids, *s.terminal.values(), *(w.uid for w in s.wires)])
+
+
+def _print_layout(s, at):
+    import lvlayout
+    box = lambda u: "{},{} {}x{}".format(*at[u][:4]) if at.get(u, (0,) * 4)[2] else "?"
+    panel = []
+
+    def go(e, depth):
+        for c in e:
+            if not (u := c.get("uid") or "").isdigit():
+                continue
+            name = " ".join(filter(None, (c.tag if c.tag != "Node" else "", c.get("_name") or c.get("target") or c.get("_id") or c.get("selector"))))
+            if u in s.terminal:
+                panel.append(f" {name} #{u} {box(int(u))}")
+            print(f"{' ' * depth}{name} #{u} {box(s.terminal.get(u, int(u)))}")
+            go(c, depth + 1)
+    print("diagram, x,y width x height:")
+    go(s.root, 1)
+    print("panel:", *panel, sep="\n")
+    print("wires, source -> ends: corners from the source to each end")
+    for w in s.wires:
+        print(f" {w.name} -> {' '.join(w.sinks)}: " + " | ".join(" ".join(f"{x},{y}" for x, y in l) for l in lvlayout.paths(at[w.uid][4])))
+
+
+def _steps(s, ops):
+    """Layout operations as steps for LabVIEW, and the wires to lay through given points: (Wire, corners)."""
+    steps, through = [], []
+    point = lambda x: [int(n) for n in x.split(",")]
+    by_name = {w.name: w for w in s.wires}
+    known = _elements(s.root)
+    for op in ops:
+        try:
+            what, *a = op.split()
+            if what in ("move", "panel") and a[0] not in known:
+                raise Fail(f"no element with uid {a[0]}. Take it from lv read.")
+            if what == "space":
+                (x, y), (dx, dy) = map(point, a)
+                steps.append(("space", {"uid": s.diagram, "to": [x, y, x + dx, y + dy]}))
+            elif what == "move":
+                (x, y), uid = point(a[1]), s.terminal.get(a[0], int(a[0]))
+                steps.append(("move", {"uid": uid, "to": [x, y]}))
+            elif what == "panel":
+                if a[0] not in s.terminal:
+                    raise Fail(f"{a[0]} is not a control or indicator")
+                x, y = point(a[1])
+                steps.append(("move", {"uid": int(a[0]), "to": [x, y]}))
+            elif what == "route":
+                name, to = re.fullmatch(r"\s*route\s+(.+?)((?:\s+-?\d+(?:,-?\d+)?)*)\s*", op).groups()  # "43.error out 300"
+                if name not in by_name:  # quoted for a shell once too often
+                    name = name.replace("\\ ", " ").strip("'\"")
+                w, to = by_name.get(name) or by_name.get(name.partition(".")[0]), to.split()
+                if not w:
+                    raise Fail(f"no wire starts at '{name}'. lv layout X.vi lists them.")
+                if to:
+                    through.append((w, int(to[0]) if "," not in to[0] else [tuple(point(p)) for p in to]))
+                else:
+                    steps.append(("route", {"uid": w.uid}))
+            elif what == "clean":
+                steps.append(("clean", {}))
+            else:
+                raise ValueError
+        except (ValueError, IndexError, AttributeError):
+            raise Fail(f"cannot read '{op}'. Operations: space X,Y DX,DY | move UID X,Y | panel UID X,Y | route WIRE [X | X,Y ...] | clean") from None
+    return steps, through
+
+
+def cmd_layout(args, opt):
+    import lvlayout
+    v, ops = win(args[0]), args[1:]
+    if not ops:
+        with LabVIEW_() as lv:
+            _print_layout(*_layout(lv, v))
+        return
+    s = lvlayout.scene(v)
+    steps, through = _steps(s, ops)
+    draft = v.with_name(f"{v.stem}.lv-draft.vi")
+    code = lambda f: to_compact(read_full(f), f).partition(">")[2]  # without the name of the file
+    with LabVIEW_() as lv:
+        try:
+            before = lv.errors(v)
+            shutil.copyfile(v, draft)
+            spaced = [w.uid for w in s.wires] if any(name == "space" for name, _ in steps) else []
+            old = lv.geometry(v, spaced) if spaced else {}
+            if steps:
+                lv.arrange(draft, steps)
+            want = {}
+            if through or spaced:
+                at = lv.geometry(draft, spaced or [w.uid for w, _ in through])
+                again = []
+                for u in {*spaced} - {w.uid for w, _ in through}:
+                    if bad := lvlayout.detour(old[u][4], at[u][4]):
+                        try:
+                            want[u] = lvlayout.table(*bad)
+                        except ValueError:
+                            again.append(("route", {"uid": u}))
+                if again:
+                    lv.arrange(draft, again)
+                for w, corners in through:
+                    lines = lvlayout.paths(at[w.uid][4])
+                    try:
+                        want[w.uid] = lvlayout.table(lines[0][0], [l[-1] for l in lines], corners)
+                    except ValueError as e:
+                        raise Fail(f"route {w.name}: {e}. Nothing written.") from None
+            if want:
+                last, draft = draft, v.with_name(f"{v.stem}.lv-draft2.vi")  # a name that LabVIEW has not loaded
+                shutil.copyfile(last, draft)
+                _drop(last)
+                lvlayout.set_tables(draft, want)
+                _new_size(draft)
+            if code(draft) != code(v):
+                raise Fail("nothing written: LabVIEW updates the code of this older VI when it saves it. Save it in LabVIEW once, then try again")
+            if (after := lv.errors(draft)) and not before:
+                raise Fail("LabVIEW says it is broken, nothing written:\n  " + "\n  ".join(after))
+            if png := opt.get("-o"):
+                lv.see(draft, diagram=win(png))
+            out = list(lvlayout.outside(draft, [x["uid"] for name, x in steps if name == "move"]))
+            os.replace(draft, v)
+        finally:
+            _drop(draft)
+    print(f"{v.name}: {len(ops)} layout change(s), same code" + (f", {win(opt['-o'])}" if opt.get("-o") else ""))
+    for u in out:
+        print(f"note: #{u} now sticks out of its structure. Make room with space, or move it back")
+
+
 def _vis(paths):
     for p in map(win, paths):
         if p.is_dir():
@@ -791,12 +950,42 @@ def cmd_run(args, opt):
 
 def cmd_see(paths, opt):
     if len(paths) != 1:
-        raise Fail("usage: lv see X.vi [--diagram] [-o FILE.png]")
-    vi = win(paths[0])
-    what = "diagram" if opt.get("--diagram") else "panel"
-    to = win(opt["-o"]) if "-o" in opt else CACHE / "see" / f"{vi.stem}.{what}.png"
+        raise Fail("usage: lv see X.vi [--diagram | --under UID] [-o FILE.png]")
+    vi, uid = win(paths[0]), opt.get("--under")
+    what = "diagram" if opt.get("--diagram") or uid else "panel"
+    to = win(opt["-o"]) if "-o" in opt else CACHE / "see" / f"{vi.stem}.{uid or what}.png"
+    if uid:
+        return _see_piece(vi, uid, to)
     with LabVIEW_() as lv:
         lv.see(vi, **{what: to})
+    print(to)
+
+
+def _see_piece(vi, uid, to):
+    """Picture a copy of the VI that has the wanted frames on show, and cut the piece out."""
+    import lvlayout
+    from PIL import Image
+    copy = vi.with_name(f"{vi.stem}.lv-see.vi")
+    try:
+        shutil.copyfile(vi, copy)
+        box, drawn, wires, structure = lvlayout.show(copy, uid)
+        _new_size(copy)
+        with LabVIEW_() as lv:
+            lv.see(copy, diagram=to)
+            joints = [a[4] for a in lv.geometry(copy, wires).values()] if wires else []
+            lv.call(lambda app: None)  # LabVIEW has let go of the copy
+    finally:
+        _drop(copy)
+    # the picture starts where the first object or wire does, a wire is drawn with 3 px around it
+    top = min([r[0] for r in drawn] + [y - 3 for j in joints for y in j[1::8]])
+    left = min([r[1] for r in drawn] + [x - 3 for j in joints for x in j[0::8]])
+    edge = 12 if structure else 90
+    with Image.open(to) as im:
+        crop = (max(0, box[1] - left - edge), max(0, box[0] - top - edge), min(im.width, box[3] - left + edge), min(im.height, box[2] - top + edge))
+        if crop[0] >= crop[2] or crop[1] >= crop[3]:
+            print("note: the piece was not found in the picture, this is the whole diagram")
+        else:
+            im.crop(crop).save(to)
     print(to)
 
 
