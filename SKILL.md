@@ -30,8 +30,10 @@ description: Read, write, check, run, probe, lay out, picture, compare and merge
 
 - Objects keep their place and wires their corners. What is new goes beside what it is wired to, and the code right of it moves over when there is no room. The output says how many objects stayed. Look at it with `lv see X.vi --diagram`.
 - Nodes, structures, constants and controls keep their uid when a VI is rebuilt. Tunnels, shift registers and Feedback Nodes get new ones: read the VI again before the next edit or a `--probe` on one of those. So does a control or constant whose typedef link LabVIEW had to put back. A new element needs a uid that is not in the text yet.
-- Change only constants and nothing else in the file is touched. Any other edit rebuilds the VI: colours, decorations and the icon are lost. Say so before you do that to a VI someone has styled by hand.
+- Change only constants and nothing else in the file is touched. Any other edit rebuilds the VI. The icon, VI properties, colours, decorations, tab controls, labels, typedef links and the look of each control stay. So do wire labels, the case or frame on show, the look of comments, and the polymorphic selector of a call whose instance is unchanged. So do the arrow from a comment to an object or a wire, as long as that is still there, pictures and lines on the diagram, and where the diagram is scrolled to. In the text `about="UID"` on a `FreeLabel` names the object its arrow points to; you cannot draw a new arrow. A control or constant whose type changes gets the standard look.
 - `lv write` prints a `note:` for everything it had to leave out. Pass it on.
+- A `note:` about an overlap names a spot that your edit made worse: "wire 12 runs behind Add #7", "Comment #30 covers Add #7". Fix it with `lv layout` (below) or say why it stays. An overlap that was there before is not listed.
+- A new VI comes out clean: the diagram through Clean Up Diagram, the panel lined up with controls left and indicators right, the window sized to fit. Do not place things by hand first, look at it, then change what you do not like.
 - It refuses a VI with unsaved changes in LabVIEW, or one that is running there. `--discard` throws away the user's work: ask first.
 - `lv run` really runs the VI. Do not run code that moves hardware, deploys, or writes files unless the user asked for that.
 
@@ -49,12 +51,12 @@ With conflicts it writes no VI. It prints each one with the values of base, ours
 
 ## Tidy the diagram
 
-`lv layout X.vi` lists each object as `x,y width x height` and each wire's corners, in pixels of the whole diagram. Operations run in order, all in one call:
+`lv layout X.vi` lists each object as `x,y width x height` and each wire's corners, in pixels of the whole diagram, then everything that overlaps. Operations run in order, all in one call:
 
 - `"space X,Y DX,DY"` is Ctrl+drag: from that point everything right of it moves by DX, everything below by DY, and structures grow. Choose a point inside a loop or case to widen it; a point left of it or above it moves it as a whole. Wires that LabVIEW would send round come out straight, so no `route` is needed after it.
 - `"move UID X,Y"` a node, constant, terminal or structure with its contents. `"panel UID X,Y"` a control on the front panel.
 - `"route WIRE"` lets LabVIEW route one wire again. `"route WIRE X"` puts its vertical part at column X. `"route WIRE X,Y X,Y"` leads a wire with one end through these points.
-- `"clean"` is LabVIEW's Clean Up Diagram. It moves everything, so use it on new code and not on a drawn one.
+- `"clean"` is LabVIEW's Clean Up Diagram. It moves everything. A new VI has had it already, do not use it on a diagram someone drew.
 
 Make the space first, then write the code that goes there.
 
@@ -93,6 +95,6 @@ Copy the shapes of a working file when the task is close to one of these in `exa
 
 ## Limits
 
-- `lv write` refuses what it cannot express instead of dropping it, about one in five VIs of a real robot project. Make that edit in LabVIEW. A global VI takes constant edits only.
+- `lv write` refuses what it cannot express instead of dropping it, about one in five VIs of a real robot project. Make that edit in LabVIEW. A global VI takes constant edits only. The pages of a tab control are not in the text: what is on them stays, a new control goes below the tab control.
 - A probe works on the diagram of the VI you run, not inside its subVIs. Run the subVI by itself.
 - `waiting in a dialog` means that the VI opened one. It is on the user's screen until the run ends, all else runs unseen. An empty path on a file node does that.

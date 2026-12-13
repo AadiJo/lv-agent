@@ -1,0 +1,13 @@
+<VI _name="scale.vi" description="Scales a list.">
+ <Control _name="in" type="array{double}" uid="1" value="[]" conIdx="0"/>
+ <Control _name="error in" type="cluster{bool.status,int32.code,string.source}" uid="2" value="[false,0,]" conIdx="11"/>
+ <Constant type="double" uid="3" value="2"/>
+ <Structure _name="For Loop" uid="4" count="4.value" label="one item per turn">
+  <Tunnel _id="In1" uid="5" mode="index" in="1"/>
+  <Tunnel _id="In2" uid="6" in="3"/>
+  <Node _name="Multiply" uid="7" inputs="x:5,y:6" outputs="x*y"/>
+  <Tunnel _id="Out1" uid="8" mode="index" in="7"/>
+ </Structure>
+ <Indicator _name="out" type="array{double}" uid="9" value="[]" conIdx="4" in="8"/>
+ <Indicator _name="error out" type="cluster{bool.status,int32.code,string.source}" uid="10" value="[false,0,]" conIdx="15" in="2"/>
+</VI>
