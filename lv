@@ -1,0 +1,5 @@
+#!/bin/sh
+# The same command for Git Bash and WSL.
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+script=$(wslpath -w "$here/lv.py" 2>/dev/null || cygpath -w "$here/lv.py")
+exec "$here/vendor/labview-mcp/tools/pylabview/runtime/python.exe" "$script" "$@"
