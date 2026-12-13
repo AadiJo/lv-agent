@@ -16,13 +16,15 @@
                                                          "clean"             LabVIEW's Clean Up Diagram
   lv refresh X.vi|DIR... [--discard] | --cache           make the LabVIEW the user has open reload files from disk
   lv find  TEXT...                                       terminals of a node, path and pane of a subVI
-  lv diff  A.vi B.vi
+  lv diff  A.vi B.vi | [REV:]X.vi                        what changed, one line each; REV is a git commit or branch,
+                                                         X.vi alone means since the last commit
+  lv merge BASE.vi OURS.vi THEIRS.vi [-o M.vi] | X.vi    three-way merge into OURS, checked by LabVIEW; conflicts are
+                                                         listed, not guessed. X.vi alone: the one git has in conflict
 
 read, find and diff never need LabVIEW. The others start it and quit it again; a LabVIEW the user already has open
 is used as it is and is left open.
 """
 import contextlib
-import difflib
 import hashlib
 import io
 import json
@@ -680,6 +682,17 @@ def _trailers(old_xml, new_xml):
     return new_xml.rstrip() + "\n" + "\n".join(keep) + "\n"
 
 
+def _lost(wanted, draft, relinked=()):
+    """Objects and wires of the text that the file does not have."""
+    import lvmerge
+    if re.search(r'\buid="[^"]*[^0-9"]', wanted):  # named by the author: the file has numbers, nothing to compare by
+        return []
+    said = [c.split(" ", 1)[1] for c in lvmerge.changes(wanted, read_full(draft))
+            if re.match(r"- (?!<|Event )|~ .*: (input .*|type|ctl|mode|concat) .* -> ", c)
+            and not any(re.search(rf'(Control|Indicator|Constant)( "[^"]*")? {u}\b', c) for u in relinked)]
+    return [f"NOT in the file: {c}" for c in said[:10]] + ([f"... and {len(said) - 10} more"] if len(said) > 10 else [])
+
+
 def _callers(vi):
     """VIs of the project (the folder with the .lvproj, else the VI's own) that name this one in their link table."""
     root = next((d for d in list(vi.parents)[:6] if any(d.glob("*.lvproj"))), vi.parent)
@@ -755,6 +768,7 @@ def cmd_write(paths, opt):
                             new = _trailers(old, new)
                 if not draft.exists():
                     notes = compose(new, draft)
+                    notes += _lost(new, draft)
                 state = "NOT checked in LabVIEW"
                 if lv:
                     state = "LabVIEW accepts it"
@@ -1147,10 +1161,89 @@ def cmd_find(words, opt):
             print(f"nothing called '{w}'")
 
 
+def _rev(name):
+    """REV:X.vi in its two parts, REV is None for a plain path (C:/X.vi too)."""
+    m = re.fullmatch(r"(?:(.{2,}?):)?((?:[A-Za-z]:)?[^:]+)", name)
+    if not m:
+        raise Fail(f"{name} is not a file")
+    return m.groups()
+
+
 @contextlib.contextmanager
-def cmd_diff(paths, opt):
-    a, b = (to_compact(read_full(win(p)), win(p)).splitlines() for p in paths)
-    print("\n".join(difflib.unified_diff(a, b, *paths, n=1, lineterm="")) or "same diagram and panel")
+def _versions(*names):
+    """The files behind X.vi or REV:X.vi (a commit, a branch, or :1: :2: :3: in a merge conflict). A git version is
+    put next to the real file, so that its relative paths hold, and removed again."""
+    made, out = [], []
+    try:
+        for n in names:
+            rev, path = _rev(n)
+            if rev is None:
+                v = win(path)
+                if not v.exists():
+                    raise Fail(f"{v} does not exist")
+                out.append(v)
+                continue
+            path = win(path)
+            home = next(d for d in path.parents if d.exists())
+            got = subprocess.run(["git", "-C", str(home), "cat-file", "--filters", f"{rev}:./{path.relative_to(home).as_posix()}"], capture_output=True)
+            if got.returncode:
+                raise Fail(f"{n}: {got.stderr.decode(errors='replace').strip()}")
+            made.append(home / f"{path.stem}.lv-git{len(made)}{path.suffix}")
+            made[-1].write_bytes(got.stdout)
+            out.append(made[-1])
+        yield out
+    finally:
+        for f in made:
+            f.unlink(missing_ok=True)
+
+
+def cmd_diff(args, opt):
+    import lvmerge
+    if len(args) not in (1, 2):
+        raise Fail("usage: lv diff A.vi B.vi, lv diff X.vi (what changed since the last commit), or lv diff REV:X.vi X.vi")
+    if len(args) == 1:
+        rev, path = _rev(args[0])
+        args = [f"{rev or 'HEAD'}:{path}", path]
+    with _versions(*args) as (a, b):
+        print("\n".join(lvmerge.changes(read_full(a), read_full(b))) or "same diagram and panel")
+
+
+def cmd_merge(args, opt):
+    import lvmerge
+    if len(args) == 1:
+        args = [args[0], *(f":{n}:{args[0]}" for n in (1, 2, 3))]
+    elif len(args) == 3:
+        args = [args[1], *args]
+    else:
+        raise Fail("usage: lv merge BASE.vi OURS.vi THEIRS.vi [-o M.vi], or lv merge X.vi while git has X.vi in conflict")
+    with _versions(*args) as (here, base, ours, theirs):
+        v = win(opt["-o"]) if "-o" in opt else here
+        if here.read_bytes() != ours.read_bytes() and v == here:
+            raise Fail(f"{v} is not the version of ours any more. -o M.vi writes the merge elsewhere.")
+        b, o, t = map(read_full, (base, ours, theirs))
+        # A side that changed nothing: the file of the other side is the merge, with its look and layout.
+        whole = ours if not lvmerge.changes(b, t) else theirs if not lvmerge.changes(b, o) else None
+        text, clashes = lvmerge.merge(b, o, t)
+        text = text.replace(f'_name="{escape(ours.name)}"', f'_name="{escape(v.name)}"', 1)  # ours may be a copy out of git
+        if whole or v != here:
+            draft = v.with_name(f"{v.stem}.lv-draft.vi")
+            shutil.copyfile(whole or ours, draft)
+            with LabVIEW_() as lv:
+                if v.exists():
+                    lv.busy(v)
+                _put(lv, draft, v)
+        if whole:
+            print(f"{v.name}: only {'ours' if whole == ours else 'theirs'} changed the code or the panel, that file is taken as it is")
+            return 0
+        x = v.with_name(f"{v.stem}.merge.xml")
+        x.write_text(to_compact(text, v), encoding="utf8")
+    if not clashes and not cmd_write([str(x), str(v)], {"--replace": True}):
+        x.unlink()
+        return 0
+    if clashes:
+        print(f"{v.name}: {len(clashes)} conflict(s), the VI still is the version of ours", *clashes, sep="\n  ")
+    print(f"The merge is in {x}. Put it right there, then: lv write \"{x}\" \"{v}\" --replace")
+    return 1
 
 
 def main(argv):
