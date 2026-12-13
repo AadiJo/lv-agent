@@ -18,6 +18,9 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
    222 VIs had a scalar source.
 10. The skeleton's own parts give way to the text's uids, so a new VI has the numbers of its text, low ones too.
 11. `lvheap.rebuild` leaves out the compiled code (`VICD`), which pylabview cannot write back. LabVIEW compiles again on load.
+12. More of `Composer.keep`: controls and constants that the text did not change are cut from the old VI, then
+    decorations, tab pages, panel scroll position, VI properties, typedef links and polymorphic calls are put back. The place
+    of an array or cluster constant is also worked out inside a typedef's holder.
 
 `pywin32/` is from the PyPI wheel of pywin32 312 for Python 3.14, cut down to what `lv` loads: `pythoncom`, `pywintypes`,
 `win32com.client` and `win32com.server`, and the Python files of `win32/lib`.

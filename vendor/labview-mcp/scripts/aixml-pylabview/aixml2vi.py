@@ -3192,8 +3192,8 @@ class Composer:
         cons = self.types.use(fid)
         return cons - INDEX_SHIFT + 1
 
-    def instantiate(self, key, own_uid=None, own_path=None):
-        got = self.parts.get(key)
+    def instantiate(self, key, own_uid=None, own_path=None, part=None):
+        got = part or self.parts.get(key)                     # lv-agent patch 11: `part` is cut from the old VI
         if got is None:
             return None
         heap, types, source = got
@@ -4064,6 +4064,10 @@ class Composer:
         it takes the control's final bounds (TYPEDEF_BOUND_REPORT has the measurement)."""
         self.typedef_links = {}
         for where, outer, ddo, td, ctl in self.typedef_binds:
+            if where == "fp" and self.keep and self.keep.holder(self, outer, ddo, td):   # lv-agent patch 11
+                self.typedef_links.setdefault(os.path.normcase(unescape(ctl)), (unescape(ctl), td, [], []))[
+                    2].append(int(ddo.get("uid")))
+                continue
             inner = lvheap.strip_label(next(c for c in td if c.tag == "TypeDesc"))
             inner.attrib.pop("Nested", None)
             fp = where == "fp"
@@ -4372,7 +4376,15 @@ class Composer:
             # geometry; a ctl= or a style keeps its own route
             force = "errClust"
         self._listbox_rsrc = getattr(self, "fpclass_rsrc", {}).get(el.get("uid"))
-        fpdco, src, h, _ = self.build_ddo(tree, is_ind, "fpdco", None, force_class=look_key or force)
+        # lv-agent patch 11: a control the text did not change is the old VI's own, with its size, colours and parts
+        own = self.keep.control(self, el, tree) if self.keep and not xctl else None
+        if own is not None:
+            fpdco, src = own, "the VI itself"
+            if name in getattr(self, "degraded_controls", {}):
+                del self.degraded_controls[name]
+                force = "stdGraph" if (style or "").startswith("graph") else None
+        else:
+            fpdco, src, h, _ = self.build_ddo(tree, is_ind, "fpdco", None, force_class=look_key or force)
         # ctl= naming a typedef: composed BOUND (TYPEDEF_BOUND_REPORT), its holder made after layout
         bound = self._typedef_binding(el, tree, name, "control",
                                       plain_look=force is None and not xctl and look_key is None)
@@ -4402,7 +4414,9 @@ class Composer:
             self.graph_styles = getattr(self, "graph_styles", {})
             self.graph_styles[name] = style if force != "stdRing" else "Ring"
         ddo = fpdco.find("ddo")
-        if force == "stdRing":
+        if own is not None:
+            pass
+        elif force == "stdRing":
             self._set_ring(ddo, tree, items or "", el.get("values"))
         elif force == "stdComboBox":
             self._set_combo_box(ddo, items or "")
@@ -4510,7 +4524,8 @@ class Composer:
         if ddo.findtext("bounds"):
             ddo.set("_donor_bounds", ddo.findtext("bounds"))
         place_obj(ddo, self.fp_y[col], 16 + 300 * col)
-        settle_element(ddo)
+        if own is None:
+            settle_element(ddo)
         self.fp_y[col] += max(lvheap.size_of(ddo)[0], 24) + 32
         # z-order lists run NEWEST FIRST in LabVIEW's own files (ddoList and termList run
         # oldest first); appending made the first control LabVIEW's insane one ({flags} 0x1000)
@@ -16106,6 +16121,8 @@ class Composer:
             self.cons.remove(c)
         for c in conns:
             self.cons.append(c)
+        if self.keep:                                           # lv-agent patch 12: the old panel's decorations
+            self.keep.decorate()
         self.renumber_piccs()
         self.fit_diagram_view()
         self.count_bound_nodes()
@@ -16139,6 +16156,8 @@ class Composer:
         if getattr(self, "icon_png", None):
             write_icon(self.icon_png, out_dir, base, m)
             self.report.append("icon written from %s" % os.path.basename(self.icon_png))
+        elif self.keep:                                         # lv-agent patch 12
+            self.keep.settings(out_dir, base, m)
         m.find("LVSR/Section").set("Name", self.vi_name)
         exe = m.find("LVSR/Section/Execution")
         ins = m.find("LVSR/Section/Instrument")

@@ -7,8 +7,14 @@ the structures around them grow, as Ctrl+drag does by hand. Wires whose two ends
 
 Rectangles are (top, left, bottom, right), as in the file, relative to the diagram that holds the object.
 """
+import copy
+import json
+import struct
 import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
 
+import harvest_parts
 import lvheap
 import wire_route
 
@@ -81,7 +87,14 @@ class Keep:
         with tempfile.TemporaryDirectory() as tmp:
             r = vi2aixml.Reader(lvheap.extract(str(vi), tmp), vi_path=str(vi))
             root = r.read()
+            self.controls, self.holders = self.cut(r.b)
+            self.decorations = self.drawn(r.b)
+            at = Path(r.b.main_xml).parent
+            self.files = {s: (at / s.get("File")).read_bytes() for s in r.b.main.iter("Section") if s.get("File")
+                          and (at / s.get("File")).is_file()}
+        self.main = r.b.main
         self.fp = r.b.fp
+        self.taken = set()                                    # ids of the new VI's controls that are the old one's own
         self.heap = Heap(r.b.bd)
         self.text = {e.get("uid"): e for e in root.iter() if e.get("uid")}
         self.owner = {t: o[0].get("uid") for t, o in r.term_owner.items() if isinstance(o, tuple)}
@@ -89,6 +102,106 @@ class Keep:
         self.kept = self.moved = self.new = 0
 
     # ---- the old VI ----------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def cut(b):
+        """Every control on the panel in the form of the composer's parts: uid -> (heap, its types). The second table
+        has the controls that are an instance of a typedef."""
+        out, holders = {}, {}
+        for p in b.fp.iter("SL__arrayElement"):
+            ddo = p.find("ddo") if p.get("class") == "fPDCO" else None
+            linked = [e for e in p.iter() if e.get("class") in ("typeDef", "xControl", "udClassDDO")]
+            if ddo is None or linked not in ([], [ddo]) or linked and ddo.get("class") != "typeDef":
+                continue                                      # linked to another file: the composer builds it with its link
+            own = {e.get("uid") for e in p.iter() if e.get("class") or len(e) or e.text}
+            if any(e.get("uid") and e.get("uid") not in own for e in p.iter()):
+                continue                                      # it names an object elsewhere on the panel
+            types = harvest_parts.resolve_types(b, p)
+            if any(t.get("Type") == "TypeDef" for tree in types for t in list(tree.iter("TypeDesc"))[bool(linked):]):
+                continue
+            (holders if linked else out)[ddo.get("uid")] = Keep.part(b, p), types
+        return out, holders
+
+    @staticmethod
+    def part(b, p):
+        """A copy of object p with the pictures and texts that it names in other sections of the file."""
+        heap = copy.deepcopy(p)
+        for k, got in (("_images", harvest_parts.dsim_images(b, harvest_parts.image_ids(p))),
+                       ("_piccs", harvest_parts.picc_sections(b, harvest_parts.picc_ids(p))),
+                       ("_strs", harvest_parts.str_sections(b, harvest_parts.variant_ids(p)))):
+            if got:
+                heap.set(k, json.dumps(got))
+        return heap
+
+    def drawn(self, b):
+        """What is on the panel, front to back: [(control's uid or None, the decoration or None)]. `self.shift` has the
+        controls in a group, which count their place from the group's corner."""
+        out, self.shift = [], {}
+
+        def walk(objects, y, x):
+            for p in objects:
+                if p.get("class") == "fPDCO":
+                    u = p.find("ddo").get("uid")
+                    out.append((u, None))
+                    if y or x:
+                        self.shift[u] = y, x
+                elif p.get("class") == "grouper":
+                    if p.find(".//*[@class='stdSubPanel']") is None:
+                        t, l = rect(p)[:2]
+                        walk(p.find("partsList"), y + t, x + l)
+                elif p.get("class") in ("cosm", "multiCosm", "bigMultiCosm", "label") and p.find("partID") is None:
+                    d = self.part(b, p)
+                    t, l, h, w = rect(d)
+                    put(d, (t + y, l + x, h + y, w + x))
+                    out.append((None, d))
+        pane = b.fp.find("root/paneHierarchy")
+        if pane is not None and pane.find("zPlaneList") is not None:
+            walk(pane.find("zPlaneList"), 0, 0)
+        return out
+
+    # what the composer sets on any control: all else in its text must be as it was
+    SET = {"_name", "value", "description", "conIdx", "connection", "visible", "disabled", "caption", "captionVisible",
+           "format", "inputs", "outputs", "uid_parent", "_id"}
+
+    def control(self, c, el, tree):
+        """The old VI's own control for text element el, None when its type or style changed."""
+        import aixml2vi
+        was, part = self.text.get(el.get("uid")), self.controls.get(el.get("uid"))
+        look = lambda e: {k: v for k, v in e.attrib.items() if k not in self.SET}
+        if part is None or was is None or was.tag != el.tag or look(was) != look(el):
+            return None
+        types = part[1]
+        if aixml2vi.type_sig(types[0]) != aixml2vi.type_sig(tree):
+            return None
+        heap, _, _ = c.instantiate("", part=(copy.deepcopy(part[0]), types, ""))
+        same = aixml2vi.type_sig(types[0])
+        lvheap.set_typeids(heap, [c.heap_tid(tree if aixml2vi.type_sig(t) == same else t) for t in types])
+        if was.get("_name") != el.get("_name"):
+            c._set_label(heap.find("ddo"), tree.get("Label") or "")
+        self.taken.add(el.get("uid"))
+        return heap
+
+    def holder(self, c, outer, ddo, td):
+        """Put the old VI's own instance of typedef td in the place of control ddo, if the text did not change it."""
+        import aixml2vi
+        uid = ddo.get("uid")
+        part, was = self.holders.get(uid), self.text.get(uid)
+        now = next((e for e in c._elements if e.get("uid") == uid), None)
+        pane = ("conIdx", "connection", "inputs", "outputs", "uid_parent", "_id", "value")
+        look = lambda e: {k: v for k, v in e.attrib.items() if k not in pane}
+        body = lambda t: aixml2vi._type_shape(next(x for x in t if x.tag == "TypeDesc"))
+        if part is None or was is None or now is None or was.tag != now.tag or look(was) != look(now) \
+                or body(part[1][0]) != body(td):
+            return False
+        heap, types, _ = c.instantiate("", part=(copy.deepcopy(part[0]), part[1], ""))
+        lvheap.set_typeids(heap, [c.heap_tid(td if t.get("Type") == "TypeDef" else t) for t in types])
+        own = heap.find("ddo")
+        own.set("uid", uid)
+        own.set("_donor_bounds", own.findtext("bounds"))
+        aixml2vi.place_obj(own, *rect(ddo)[:2])
+        outer.find("typeDesc").text = heap.findtext("typeDesc")
+        outer[list(outer).index(ddo)] = own
+        return True
 
     def old_rect(self, uid):
         e = self.heap.full.get(self.terminal.get(uid, uid))
@@ -484,7 +597,13 @@ class Keep:
 
     def panel(self):
         import aixml2vi
-        old = {e.get("uid"): e for e in self.fp.iter("ddo") if e.get("uid") and e.find("bounds") is not None}
+        old = {e.get("uid"): rect(e)[:2] for e in self.fp.iter("ddo") if e.get("uid") and e.find("bounds") is not None}
+        old |= {u: (old[u][0] + y, old[u][1] + x) for u, (y, x) in self.shift.items()}
+
+        def place(ddo, y, x):
+            aixml2vi.place_obj(ddo, y, x)
+            if ddo.get("uid") not in self.taken:
+                aixml2vi.settle_element(ddo)
         new, busy, shown = [], [], lambda p: int(p.findtext("objFlags") or 0) & 1
         for p in self.c.fp.iter("SL__arrayElement"):
             ddo = p.find("ddo") if p.get("class") == "fPDCO" else None
@@ -494,7 +613,7 @@ class Keep:
             if was is None:
                 new.append((ddo, shown(p)))
                 continue
-            aixml2vi.place_obj(ddo, *rect(was)[:2])
+            place(ddo, *was)
             busy.append((*rect(ddo), shown(p)))
         if not busy:
             return
@@ -502,12 +621,68 @@ class Keep:
             h, w = lvheap.size_of(ddo)
             left = min([b[1] for b in busy if b[4] == out] or [b[1] for b in busy])
             top = max(b[2] for b in busy if b[1] < left + w and left < b[3]) + GAP
-            aixml2vi.place_obj(ddo, top, left)
+            place(ddo, top, left)
             busy.append((top, left, top + h, left + w, out))
         for tag in ("pBounds", "dBounds", "origin"):
             a, b = self.fp.find(tag), self.c.fp.find(tag)
             if a is not None and b is not None:
                 b.text = a.text
+
+    def decorate(self):
+        """What the text does not hold of the panel: its decorations and free labels, what is in front of what, the
+        colours of the pane."""
+        ours, theirs = (fp.find("root/paneHierarchy") for fp in (self.c.fp, self.fp))
+        z = ours.find("zPlaneList")
+        rank = {u: n for n, (u, _) in enumerate(self.decorations) if u}
+        own = [(rank.get(p.find("ddo").get("uid") if p.find("ddo") is not None else None, -1), p) for p in z]
+        for n, (_, d) in enumerate(self.decorations):
+            if d is not None:
+                own.append((n, self.c.instantiate("", part=(d, [], ""))[0]))
+        z[:] = [p for _, p in sorted(own, key=lambda x: x[0])]
+        if theirs is None or theirs.get("class") != ours.get("class"):
+            return                                            # a panel with splitters: the new one has one pane
+        parts = {p.findtext("partID"): p for p in ours.find("partsList")}
+        for p in theirs.find("partsList"):
+            for tag in ("fgColor", "bgColor"):
+                a, b = p.find(tag), parts.get(p.findtext("partID"), p).find(tag)
+                if a is not None and b is not None:
+                    b.text = a.text
+
+    def settings(self, out_dir, base, main):
+        """The old VI's icon, the layers of the icon editor, and its automatic error handling."""
+        for tag in ("ICON", "icl4", "icl8"):
+            old, new = self.main.find(tag + "/Section"), main.find(tag)
+            if old not in self.files:
+                if new is not None:
+                    main.remove(new)
+                continue
+            if new is None:
+                new = ET.Element(tag)
+                main.insert(list(main).index(main.find("ICON")) + 1, new)
+            name = f"{base}_{tag}.png"
+            new[:] = [ET.Element("Section", {"Index": "0", "Format": "png", "File": name})]
+            (Path(out_dir) / name).write_bytes(self.files[old])
+        old, new = self.main.find("VITS/Section"), main.find("VITS/Section")
+        if old in self.files and new is not None and new.get("File"):
+            f = Path(out_dir) / new.get("File")
+            tags = self.tags(self.files[old]) | self.tags(f.read_bytes())
+            f.write_bytes(struct.pack(">I", len(tags)) + b"".join(struct.pack(">I", len(x)) + x for t in tags.items() for x in t))
+        old, new = (m.find("LVSR/Section/Execution2") for m in (self.main, main))
+        if old is not None and new is not None and old.get("DefaultErrorHandling"):
+            new.set("DefaultErrorHandling", old.get("DefaultErrorHandling"))
+
+    @staticmethod
+    def tags(b):
+        """The named items that LabVIEW and its tools keep in a VI (block VITS)."""
+        out, i = {}, 4
+        for _ in range(struct.unpack_from(">I", b)[0]):
+            item = []
+            for _ in range(2):
+                n = struct.unpack_from(">I", b, i)[0]
+                item.append(b[i + 4:i + 4 + n])
+                i += 4 + n
+            out[item[0]] = item[1]
+        return out
 
     # ---- wires ---------------------------------------------------------------------------------------------------
 
