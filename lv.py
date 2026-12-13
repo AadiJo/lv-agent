@@ -3,19 +3,24 @@
   lv read  X.vi... [--outline] [--under UID] [-o FILE]   VI -> compact AIXML
   lv write X.xml X.vi [Y.xml Y.vi ...] [--replace] [--no-check]
   lv check X.vi|DIR...                                   does LabVIEW accept it, and if not, why
-  lv run   X.vi ["control=json" ...] [--timeout S]       run it, print the indicators as JSON
+  lv run   X.vi ["control=json" ...] [--seconds N] [--png FILE] [--data FILE]
+                                                         run it, print indicators and charts as JSON;
+                                                         a VI still running after N s (30) is read, then stopped
+  lv see   X.vi [--diagram] [-o FILE.png]                picture of the front panel or of the diagram
   lv find  TEXT...                                       terminals of a node, path and pane of a subVI
   lv diff  A.vi B.vi
 
-read, find and diff never need LabVIEW. write, check and run start it and quit it again; a LabVIEW the user
-already has open is used as it is and is left open.
+read, find and diff never need LabVIEW. The others start it and quit it again; a LabVIEW the user already has open
+is used as it is and is left open.
 """
 import contextlib
 import difflib
+import hashlib
 import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,6 +30,7 @@ import time
 import traceback
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 HERE = Path(__file__).resolve().parent
 VENDOR = HERE / "vendor" / "labview-mcp"
@@ -82,6 +88,7 @@ def read_full(vi):
 
 
 def compose(full_xml, vi):
+    """Build the VI. Returns what the composer had to leave out."""
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "in.xml"
         src.write_text(full_xml, encoding="utf8")
@@ -91,6 +98,7 @@ def compose(full_xml, vi):
         why = [l for l in lines if "UNSUPPORTED" in l] or lines[-4:] or ["unknown reason"]
         raise Fail("cannot compose: " + "\n".join(why))
     _new_size(vi)
+    return [l for l in so.splitlines() if re.search(r"not composed|skipped comment|left off", l)]
 
 
 def _new_size(vi):
@@ -114,6 +122,8 @@ def to_compact(full_xml, vi):
 
 
 def from_compact(text, vi):
+    if m := re.search(r"array(?:\.\d)?\{array", text):
+        raise Fail(f"'{m[0]}...': LabVIEW has no array of arrays. Two dimensions are array.2{{double}}, value [[1,2],[3,4]].")
     full = lambda m: 'ctl="' + os.path.normpath(vi.parent / m[1].replace(r"\5C", "\\")).replace("\\", r"\5C") + '"'
     return re.sub(r'ctl="([^"]+)"', full, lvtext.unpack(text))
 
@@ -125,11 +135,75 @@ def _labview_pids():
     return {int(m) for m in re.findall(r'^"LabVIEW\.exe","(\d+)"', out, re.M | re.I)}
 
 
+def _windows(pids):
+    """Titles of the LabVIEW windows on the screen. A dialog of a running VI has none."""
+    import ctypes
+    from ctypes import wintypes
+    user, titles = ctypes.windll.user32, []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+    def look(h, _):
+        pid, text = wintypes.DWORD(), ctypes.create_unicode_buffer(256)
+        user.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        if pid.value in pids and user.IsWindowVisible(h):
+            user.GetClassNameW(h, text, 256)
+            if text.value == "LVDChild":
+                user.GetWindowTextW(h, text, 256)
+                titles.append(text.value)
+        return True
+    user.EnumWindows(look, 0)
+    return titles
+
+
+def _off_taskbar(users, up):
+    """While LabVIEW starts, until `up` is set: hide its empty frame window, all it has on the screen, a taskbar button.
+    `users` are the processes that were there before, and are not touched."""
+    import ctypes
+    from ctypes import wintypes
+    user, pid, last = ctypes.windll.user32, wintypes.DWORD(), False
+    user.FindWindowExW.restype, user.FindWindowExW.argtypes = wintypes.HWND, [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+    while not last:
+        last, h = up.wait(0.02), None
+        while h := user.FindWindowExW(None, h, "LVFrame", None):
+            user.GetWindowThreadProcessId(wintypes.HWND(h), ctypes.byref(pid))
+            if pid.value not in users and user.IsWindowVisible(wintypes.HWND(h)):
+                user.ShowWindow(wintypes.HWND(h), 0)
+
+
+def _kill(pids):
+    for pid in pids:
+        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+
+
 class LabVIEW_:
     """One LabVIEW over ActiveX, on its own thread so that a hang has a deadline. It starts in the background as
-    soon as the object exists, quits when the block ends, and never kills a LabVIEW it did not start."""
+    soon as the object exists, quits when the block ends, and never kills a LabVIEW it did not start. Commands that
+    run at the same time take turns."""
 
     def __enter__(self):
+        import msvcrt
+        CACHE.mkdir(parents=True, exist_ok=True)
+        self.lock = (CACHE / "lock").open("a+")
+        for left in range(1200, -1, -1):
+            try:
+                self.lock.seek(0)
+                msvcrt.locking(self.lock.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except OSError:
+                if not left:
+                    raise Fail("another lv command has been using LabVIEW for 5 minutes") from None
+                time.sleep(0.25)
+        # one that an earlier command started is on its way out: wait for it, it is not the user's
+        mine = CACHE / "started"
+        last = set(map(int, mine.read_text().split())) if mine.exists() else set()
+        for _ in range(40):
+            if not last & _labview_pids():
+                break
+            time.sleep(0.25)
+        else:
+            if not any(_windows(last)):  # no VI window on it, so nobody took it over
+                _kill(last & _labview_pids())
+        mine.unlink(missing_ok=True)
         self.before = _labview_pids()
         self.jobs = queue.Queue()
         self.thread = threading.Thread(target=self._loop, daemon=True)
@@ -137,14 +211,16 @@ class LabVIEW_:
         return self
 
     def _loop(self):
-        base = HERE / "vendor" / "pywin32"
-        sys.path[:0] = [str(base / "win32"), str(base / "win32" / "lib"), str(base)]
-        os.add_dll_directory(str(base / "pywin32_system32"))
-        import pythoncom
-        import win32com.client
-        pythoncom.CoInitialize()
         app = err = None
+        up = threading.Event()
+        threading.Thread(target=_off_taskbar, args=(self.before, up), daemon=True).start()
         try:
+            base = HERE / "vendor" / "pywin32"
+            sys.path[:0] = [str(base / "win32"), str(base / "win32" / "lib"), str(base)]
+            os.add_dll_directory(str(base / "pywin32_system32"))
+            import pythoncom
+            import win32com.client
+            pythoncom.CoInitialize()
             for left in range(20, -1, -1):  # refused while an earlier LabVIEW is still quitting
                 try:
                     app = win32com.client.DispatchEx("LabVIEW.Application")
@@ -156,6 +232,7 @@ class LabVIEW_:
             app._FlagAsMethod("GetVIReference")
         except Exception as e:  # reported by the first job
             err = e
+        up.set()
         while (job := self.jobs.get()) is not None:
             fn, box, done = job
             try:
@@ -165,16 +242,16 @@ class LabVIEW_:
             except Exception as e:
                 box.append(e)
             done.set()
-        del app
-        pythoncom.CoUninitialize()
+        if app:
+            del app
+            pythoncom.CoUninitialize()
 
     def call(self, fn, timeout=90):
         box, done = [], threading.Event()
         self.jobs.put((fn, box, done))
         if not done.wait(timeout):
             ours = _labview_pids() - self.before
-            for pid in ours:
-                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+            _kill(ours)
             raise Fail(f"LabVIEW gave no answer in {timeout} s" + (", stopped it. " if ours else ". It is the user's own, left running. ")
                        + "It is usually behind a dialog: open LabVIEW by hand once and look (licence wizard, missing VI search).")
         if isinstance(box[0], Exception):
@@ -182,49 +259,214 @@ class LabVIEW_:
         return box[0]
 
     def __exit__(self, *_):
+        ours = _labview_pids() - self.before
+        (CACHE / "started").write_text(" ".join(map(str, ours)))
         self.jobs.put(None)
         self.thread.join(20)
+        for _ in range(50):  # it is gone in about half a second, unless a dialog holds it
+            titles = _windows(ours)
+            # "": the dialog of a VI that was stopped. The other: LabVIEW converted VIs that were only loaded as callees.
+            if {"", "Save changes? (Exit)"} & set(titles):
+                _kill(ours)
+            if titles or not ours & _labview_pids():
+                break
+            time.sleep(0.1)
+        self.lock.close()
 
     def errors(self, vi):
         """None when LabVIEW would run the VI, else the lines of its Error List."""
-        helper = CACHE / "errors.vi"
-        if not helper.exists() or helper.stat().st_mtime < (HERE / "helpers" / "errors.xml").stat().st_mtime:
-            CACHE.mkdir(parents=True, exist_ok=True)
-            compose((HERE / "helpers" / "errors.xml").read_text(encoding="utf8"), helper)
+        helper = _helper("errors")
 
         def ask(app):
             if _open(app, vi).ExecState != 0:
                 return None
-            h = _open(app, helper)
-            h.SetControlValue("path", str(vi))
-            h.Run(False)
-            names, notes = ([_unxml(v) for v in re.findall(r"<Val>(.*?)</Val>", h.GetControlValue(k), re.S)] for k in ("errors", "details"))
-            return list(dict.fromkeys(names)) or [h.GetControlValue("source") or "broken, LabVIEW lists no reason"]
+            names, notes, why = _ask(app, helper, {"path": str(vi)}, "errors", "details", "source")
+            return list(dict.fromkeys(_unxml(v) for v in re.findall(r"<Val>(.*?)</Val>", names, re.S))) or [why or "broken, LabVIEW lists no reason"]
         return self.call(ask)
 
-    def run(self, vi, values, outputs, timeout):
+    def see(self, vi, panel=None, diagram=None):
         def go(app):
             v = _open(app, vi)
+            with _panel(v):
+                _print(v, panel, diagram)
+        self.call(go)
+
+    def run(self, vi, values, outputs, charts, seconds, png):
+        """(how it ended, values of the outputs). `charts` is name -> type."""
+        helpers = {_helper("chart", TYPE=t) for t in charts.values()}
+
+        def go(app):
+            v = _open(app, vi)
+            if v.ExecState > 1:
+                raise Fail(f"{vi.name} is already running in the LabVIEW that is open")
             for k, x in values.items():
-                v.SetControlValue(k, x)
-            v.Run(False)
-            return {k: v.GetControlValue(k) for k in outputs}
-        return self.call(go, timeout)
+                _set(v, k, x)
+            with _panel(v):
+                start = time.perf_counter()
+                v.Run(True)
+                while (alive := v.ExecState > 1) and time.perf_counter() - start < seconds:
+                    time.sleep(0.01)
+                end = f"finished in {time.perf_counter() - start:.2f} s"
+                if alive:
+                    waits = "waiting in a dialog" if "" in _windows(_labview_pids()) else "still running"
+                    end = f"{waits} after {seconds:g} s: read, then stopped"
+                try:
+                    got = {k: v.GetControlValue(k) for k in outputs}
+                    for h in helpers:
+                        names, data = _ask(app, h, {"path": str(vi)}, "names", "data")
+                        got |= {n: _data(x) for n, x in zip(names, data) if n in charts and "<Dimsize>0<" not in x[:200]}
+                    if png:
+                        _print(v, png)
+                finally:
+                    if alive:
+                        v.Abort()
+            return end, got
+        return self.call(go, seconds + 60)
+
+def _helper(name, **places):
+    """One of the VIs in helpers/, composed when it is first needed. `places` fill the @NAME@s in its text."""
+    src = HERE / "helpers" / f"{name}.xml"
+    vi = CACHE / (name + ("-" + hashlib.sha1(repr(places).encode()).hexdigest()[:8] if places else "") + ".vi")
+    if not vi.exists() or vi.stat().st_mtime < src.stat().st_mtime:
+        CACHE.mkdir(parents=True, exist_ok=True)
+        text = src.read_text(encoding="utf8")
+        for k, x in places.items():
+            text = text.replace(f"@{k}@", escape(x, {'"': "&quot;"}))
+        compose(from_compact(text, vi), vi)
+    return vi
+
+
+def _ask(app, helper, inputs, *outputs):
+    h = _open(app, helper)
+    for k, x in inputs.items():
+        h.SetControlValue(k, x)
+    h.Run(False)
+    return [h.GetControlValue(k) for k in outputs]
+
+
+@contextlib.contextmanager
+def _panel(v):
+    """The panel in memory, hidden when it was closed. Without it a chart draws nothing."""
+    closed = v.FPState == 2
+    if closed:
+        v.OpenFrontPanel(False, 3)
+    try:
+        yield
+    finally:
+        if closed:
+            v.CloseFrontPanel()
+
+
+def _print(v, panel=None, diagram=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        v.PrintVIToHTML(os.path.join(tmp, "x.html"), False, 1, 0, 24, tmp)
+        for end, to in (("p", panel), ("d", diagram)):
+            if to:
+                if not os.path.exists(os.path.join(tmp, f"x{end}.png")):
+                    raise Fail("LabVIEW prints no diagram for this VI: it is a global, polymorphic, or its diagram is locked or removed")
+                to.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(os.path.join(tmp, f"x{end}.png"), to)
+
+
+def _why(e):
+    """LabVIEW's own words in an ActiveX error."""
+    info = getattr(e, "excepinfo", None)
+    return info[2] if info else e
+
+
+def _drop(f):
+    """Delete a working copy. A LabVIEW that just died holds on to it for a moment; that must not hide why it died."""
+    for _ in range(25):
+        try:
+            return f.unlink(missing_ok=True)
+        except PermissionError:
+            time.sleep(0.2)
 
 
 def _open(app, vi):
     try:
         v = app.GetVIReference(str(vi), "", False, 0)
     except Exception as e:
-        info = getattr(e, "excepinfo", None)
-        raise Fail(f"LabVIEW cannot load {vi.name}: {info[2] if info else e}") from None
-    v._FlagAsMethod("Run", "SetControlValue", "GetControlValue")
+        raise Fail(f"LabVIEW cannot load {os.path.basename(str(vi))}: {_why(e)}") from None
+    v._FlagAsMethod("Run", "Abort", "SetControlValue", "GetControlValue", "OpenFrontPanel", "CloseFrontPanel", "PrintVIToHTML", "Revert", "SaveInstrument")
     return v
+
+
+def _variants(x):
+    """A list as an array of variants at every level, which is how LabVIEW takes a cluster."""
+    if not isinstance(x, list):
+        return x
+    import pythoncom
+    from win32com.client import VARIANT
+    return VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, [_variants(i) for i in x])
+
+
+def _set(v, k, x):
+    """Set a control and look whether it took the value: LabVIEW drops one of the wrong shape without an error."""
+    for form in (lambda y: y, _variants):
+        v.SetControlValue(k, form(x))
+        if _same(x, now := v.GetControlValue(k)):
+            return
+    raise Fail(f"control '{k}' did not take {json.dumps(x)}, it holds {json.dumps(_brief(now), default=str)}. "
+               "Write a cluster as a list in the order of its type, an enum as its index.")
+
+
+def _same(x, y):
+    if isinstance(x, list):
+        return isinstance(y, (list, tuple)) and len(x) == len(y) and all(map(_same, x, y))
+    if isinstance(x, (int, float)) and isinstance(y, (int, float)):
+        return abs(x - y) <= 1e-6 * max(1, abs(x))
+    return str(x) == str(y)
 
 
 def _unxml(s):
     import html
     return html.unescape(s).strip()
+
+
+def _data(xml):
+    """A value out of LabVIEW's Flatten To XML."""
+    def go(e):
+        kids = [c for c in e if c.tag not in ("Name", "NumElts", "Dimsize", "Choice")]
+        val = e.findtext("Val")
+        if e.tag == "Array":
+            dims = [int(d.text) for d in e.findall("Dimsize")]
+            flat = [] if 0 in dims else [go(c) for c in kids]
+            for n in reversed(dims[1:]):
+                flat = [flat[i:i + n] for i in range(0, len(flat), n)]
+            return flat
+        if e.tag == "Cluster":
+            return {c.findtext("Name") or str(i): go(c) for i, c in enumerate(kids)}
+        if e.tag == "Boolean":
+            return val == "1"
+        if choices := [c.text for c in e.findall("Choice")]:
+            return choices[int(val)] if int(val) < len(choices) else int(val)
+        if val is None:
+            return {c.findtext("Name") or str(i): go(c) for i, c in enumerate(kids)} if kids else (e.text or "")
+        for number in (int, float):
+            with contextlib.suppress(ValueError):
+                return number(val)
+        return val
+    try:
+        return go(ET.fromstring(xml))
+    except (ET.ParseError, ValueError):
+        return xml
+
+
+def _brief(x):
+    """The same value with every long list cut to what an agent needs to see its shape."""
+    if isinstance(x, dict):
+        return {k: _brief(v) for k, v in x.items()}
+    if not isinstance(x, (list, tuple)):
+        return x
+    n = len(x)
+    if n <= 24:
+        return [_brief(v) for v in x]
+    if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in x):
+        pick = [x[round(i * (n - 1) / 19)] for i in range(20)]
+        return {"points": n, "min": min(x), "max": max(x), "mean": float(f"{sum(x) / n:.6g}"),
+                "20 evenly spaced": [float(f"{v:.6g}") if isinstance(v, float) else v for v in pick]}
+    return {"items": n, "first 5": [_brief(v) for v in x[:5]], "last 5": [_brief(v) for v in x[-5:]]}
 
 
 # ---- commands -------------------------------------------------------------------------------------------------------
@@ -393,7 +635,7 @@ def cmd_write(paths, opt):
             draft = v.with_name(f"{v.stem}.lv-draft.vi")
             try:
                 new = from_compact(x.read_text(encoding="utf8"), v)
-                how, swap = "new", False
+                how, swap, notes = "new", False, []
                 if v.exists():
                     old = read_full(v)
                     changed = _only_constants(old, new)
@@ -405,11 +647,11 @@ def cmd_write(paths, opt):
                     elif _is_global(v):
                         raise Fail("a global VI cannot be rebuilt, its users would lose their links. Change it in LabVIEW.")
                     else:
-                        how, swap = "diagram rebuilt, auto layout", True
+                        how, swap = "diagram rebuilt", True
                         if not lvtext.PI.search(new):
                             new = _trailers(old, new)
                 if not draft.exists():
-                    compose(new, draft)
+                    notes = compose(new, draft)
                 state = "NOT checked in LabVIEW"
                 if lv:
                     state = "LabVIEW accepts it"
@@ -425,12 +667,12 @@ def cmd_write(paths, opt):
                         state += f", and so are its {n} caller(s)" if "accepts" in state else ""
                 else:
                     os.replace(draft, v)
-                print(f"{v.name}: {how}, {state} ({time.perf_counter() - t:.1f} s)")
+                print(f"{v.name}: {how}, {state} ({time.perf_counter() - t:.1f} s)", *notes, sep="\n  note: ")
             except (Fail, ValueError, OSError, ET.ParseError) as e:
                 bad = 1
                 print(f"{v.name}: {e}")
             finally:
-                draft.unlink(missing_ok=True)
+                _drop(draft)
     return bad
 
 
@@ -462,11 +704,15 @@ def cmd_check(paths, opt):
     return 1 if broken else 0
 
 
+_plain = lambda s: re.sub(r"\\([0-9A-F]{2})", lambda m: chr(int(m[1], 16)), s)
+
+
 def cmd_run(args, opt):
     vi = win(args[0])
-    root = ET.fromstring(lvtext.PI.sub("", read_full(vi)))
-    plain = lambda s: re.sub(r"\\([0-9A-F]{2})", lambda m: chr(int(m[1], 16)), s)
-    controls, outputs = ([plain(e.get("_name")) for e in root.iter(t)] for t in ("Control", "Indicator"))
+    full = read_full(vi)
+    root = ET.fromstring(lvtext.PI.sub("", full))
+    controls, outputs = ([_plain(e.get("_name")) for e in root.iter(t)] for t in ("Control", "Indicator"))
+    charts = {_plain(e.get("_name")): e.get("type") for e in root.iter("Indicator") if e.get("style") == "graph21717"}
     values = {}
     for a in args[1:]:
         k, eq, x = a.partition("=")
@@ -476,10 +722,27 @@ def cmd_run(args, opt):
             values[k] = json.loads(x)
         except ValueError:
             values[k] = x
+    png = win(opt["--png"]) if "--png" in opt else None
     with LabVIEW_() as lv:
         if e := lv.errors(vi):
             raise Fail("broken, not run:\n  " + "\n  ".join(e))
-        print(json.dumps(lv.run(vi, values, outputs, float(opt.get("--timeout", 30))), indent=1, default=str, ensure_ascii=False))
+        seconds = float(opt.get("--seconds", 30))
+        end, got = lv.run(vi, values, outputs, charts, seconds, png)
+    print(end)
+    if "--data" in opt:
+        win(opt["--data"]).write_text(json.dumps(got, default=str, ensure_ascii=False), encoding="utf8")
+    print("{\n" + ",\n".join(f" {json.dumps(k, ensure_ascii=False)}: {json.dumps(_brief(x), default=str, ensure_ascii=False)}" for k, x in got.items()) + "\n}")
+
+
+def cmd_see(paths, opt):
+    if len(paths) != 1:
+        raise Fail("usage: lv see X.vi [--diagram] [-o FILE.png]")
+    vi = win(paths[0])
+    what = "diagram" if opt.get("--diagram") else "panel"
+    to = win(opt["-o"]) if "-o" in opt else CACHE / "see" / f"{vi.stem}.{what}.png"
+    with LabVIEW_() as lv:
+        lv.see(vi, **{what: to})
+    print(to)
 
 
 def _library_vis():
@@ -543,6 +806,7 @@ def cmd_find(words, opt):
             print(f"nothing called '{w}'")
 
 
+@contextlib.contextmanager
 def cmd_diff(paths, opt):
     a, b = (to_compact(read_full(win(p)), win(p)).splitlines() for p in paths)
     print("\n".join(difflib.unified_diff(a, b, *paths, n=1, lineterm="")) or "same diagram and panel")
@@ -556,7 +820,10 @@ def main(argv):
     opt, args, rest = {}, [], argv[1:]
     while rest:
         a = rest.pop(0)
-        if a in ("-o", "--under", "--timeout"):
+        if a in ("-o", "--under", "--seconds", "--png", "--data"):
+            if not rest:
+                print(f"{a} needs a value")
+                return 2
             opt[a] = rest.pop(0)
         elif a.startswith("--"):
             opt[a] = True

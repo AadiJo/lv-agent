@@ -1,0 +1,13 @@
+<VI _name="errors.vi" description="LabVIEW's Error List for one VI.">
+  <Control _name="path" conIdx="0" connection="recommended" outputs="value:10.v" type="path" uid="10" uid_parent="root" value=""/>
+  <Node _name="Open VI Reference" inputs="vi path:10.v,error in (no error):" outputs="vi reference:20.ref,error out:20.err" uid="20" uid_parent="root"/>
+  <Node _name="Invoke Node" target="Get Errors" type="{LV.VI}" inputs="reference:20.ref,error in (no error):20.err,Call Dangerously?:" outputs="reference out:30.ref,error out:30.err,Errors:30.errors,Details:30.details" uid="30" uid_parent="root"/>
+  <Node _name="Flatten To XML" inputs="anything:30.errors" outputs="xml string:40.xml" uid="40" uid_parent="root"/>
+  <Node _name="Flatten To XML" inputs="anything:30.details" outputs="xml string:50.xml" uid="50" uid_parent="root"/>
+  <Node _name="Close Reference" inputs="reference:30.ref,error in (no error):30.err" outputs="error out:60.err" uid="60" uid_parent="root"/>
+  <Node _name="Unbundle By Name" fields="code,source" inputs="input cluster:60.err" outputs="code:70.code,source:70.source" uid="70" uid_parent="root"/>
+  <Indicator _name="errors" conIdx="4" connection="recommended" inputs="value:40.xml" type="string" uid="80" uid_parent="root" value=""/>
+  <Indicator _name="details" conIdx="5" connection="recommended" inputs="value:50.xml" type="string" uid="81" uid_parent="root" value=""/>
+  <Indicator _name="code" conIdx="6" connection="recommended" inputs="value:70.code" type="int32" uid="82" uid_parent="root" value="0"/>
+  <Indicator _name="source" conIdx="7" connection="recommended" inputs="value:70.source" type="string" uid="83" uid_parent="root" value=""/>
+</VI>

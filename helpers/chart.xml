@@ -1,0 +1,19 @@
+<VI _name="chart.vi" description="History of every waveform chart on the panel of a VI in memory, as XML.">
+ <Control _name="path" type="path" uid="10" value=""/>
+ <Node _name="Open VI Reference" uid="20" inputs="vi path:10,error in (no error):" outputs="vi reference,error out"/>
+ <Node _name="Property Node" type="{LV.VI}" fields="read+Front Panel" uid="30" inputs="reference:20.vi reference,error in (no error):20.error out" outputs="reference out,error out,Front Panel"/>
+ <Node _name="Property Node" type="{LV.Panel}" fields="read+Controls[]" uid="31" inputs="reference:30.Front Panel,error in (no error):30.error out" outputs="reference out:,error out,Controls[]"/>
+ <Constant type="ref{LV.WaveformChart}{@TYPE@}" uid="32" value=""/>
+ <Structure _name="For Loop" uid="40" count="" maxin="" maxout="">
+  <Tunnel _id="In1" uid="41" mode="index" in="31.Controls[]"/>
+  <Tunnel _id="In2" uid="42" in="32"/>
+  <Node _name="To More Specific Class" uid="43" inputs="reference:41,target class:42,error in:" outputs="specific class reference,error out"/>
+  <Node _name="Property Node" type="{LV.WaveformChart}" fields="read+Label.Text,read+History Data" uid="44" inputs="reference:43.specific class reference,error in (no error):43.error out" outputs="reference out:,error out:,Label.Text,History Data"/>
+  <Node _name="Flatten To XML" uid="45" inputs="anything:44.History Data" outputs="xml string"/>
+  <Tunnel _id="Out1" uid="46" mode="index" in="44.Label.Text"/>
+  <Tunnel _id="Out2" uid="47" mode="index" in="45"/>
+ </Structure>
+ <Indicator _name="names" type="array{string}" uid="50" value="[]" in="46"/>
+ <Indicator _name="data" type="array{string}" uid="51" value="[]" in="47"/>
+ <Indicator _name="error" type="cluster{bool.status,int32.code,string.source}" uid="52" value="[false,0,]" in="31.error out"/>
+</VI>
