@@ -263,6 +263,52 @@ def _heap(vi):
         return lvkeep.Heap(ET.parse(lvheap.extract(str(vi), tmp)[:-4] + "_BDHb.xml").getroot())
 
 
+def controls(s):
+    """The elements on the front panel."""
+    return [e for e in s.root.iter() if e.tag in ("Control", "Indicator") and (e.get("uid") or "").isdigit()]
+
+
+def panel(s, at):
+    """A front panel in columns, for a new VI: controls, then indicators, then graphs and other big ones, in the order of
+    the text, the error clusters in a row below. `at` is for controls that were all moved to (0, 0): LabVIEW puts the box
+    with the value there, so the label and an array's index lie at negative places. The boxes line up.
+    Returns (uid -> (x, y), the width and height of it all)."""
+    edge, dx, dy, tall = 16, 24, 14, 560
+    inputs, outputs, big, errors, spots, boxes = [], [], [], [], {}, []
+    for e in controls(s):
+        left, top, w, h = at[int(e.get("uid"))][:4]
+        error = e.get("_name").lower().startswith("error ") and e.get("type", "").startswith(("cluster", "$"))
+        (errors if error else big if w * h > 40000 else inputs if e.tag == "Control" else outputs).append((e, -left, -top, w, h))
+
+    def put(c, x, y):
+        e, left, top, w, h = c
+        spots[e.get("uid")] = x, y + top
+        boxes.append((y, x - left, y + h, x - left + w))
+
+    def stack(column, x, right):
+        """Columns of at most `tall` from x on, the first at least up to `right`. Returns where the next may start."""
+        x, y = x + max([c[1] for c in column], default=0), edge
+        for c in column:
+            if y > edge and y + c[4] > tall:
+                x, y = right + dx + max(c[1] for c in column), edge
+            put(c, x, y)
+            y, right = y + c[4] + dy, max(right, boxes[-1][3])
+        return right + dx
+
+    x, row = edge, []
+    for tag, column in ("Control", inputs), ("Indicator", outputs):
+        ours = [c for c in errors if c[0].tag == tag]
+        if column or ours:
+            start = x + max([c[1] for c in column], default=0)
+            row += [(c, start + k * (c[3] + dx)) for k, c in enumerate(ours)]
+            x = stack(column, x, max([at + c[3] for c, at in row], default=x))
+    stack(big, x, x)
+    y = max([b[2] + dy for b in boxes for c, left in row if b[1] < left + c[3] and b[3] > left], default=edge)
+    for c, left in row:
+        put(c, left, y)
+    return spots, (max([b[3] for b in boxes], default=0) + edge, max([b[2] for b in boxes], default=0) + edge)
+
+
 def outside(vi, uids):
     """Which of these objects stick out of the structure that holds them."""
     heap = _heap(vi)

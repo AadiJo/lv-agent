@@ -2256,6 +2256,21 @@ def place_obj(o, top, left):
     move_obj(o, top - t, left - l)
 
 
+def settle_element(arr):
+    """lv-agent patch: the cluster in an array on the panel keeps the negated place of its box there. In a part cut from
+    another array it is that one's, and LabVIEW moved the whole array by the difference when it loaded the VI."""
+    clust, more = arr.find("ddo"), (0, 0)
+    if clust is not None and clust.get("class") == "stdMeasureData":
+        more = 62, 11                              # measured: a waveform draws itself with a cluster that is scrolled
+        clust = next((p for p in clust.find("partsList") if p.get("class") == "stdClust"), None)
+    doc = clust.find("paneHierarchy/docBounds") if clust is not None and clust.get("class") == "stdClust" else None
+    box = next((p for p in arr.find("partsList") if p.findtext("partID") == "28"), None)
+    if arr.get("class") == "indArr" and doc is not None and box is not None:
+        at = [a + b for a, b in zip(lvheap.parse_bounds(arr.findtext("bounds")), lvheap.parse_bounds(box.findtext("bounds"))[:2])]
+        t, l = lvheap.parse_bounds(doc.text)[:2]
+        internal_shift(clust, -at[0] - more[0] - t, -at[1] - more[1] - l)
+
+
 def vi_label(ddo):
     for part in ddo.find("partsList") if ddo.find("partsList") is not None else []:
         if part.get("class") == "label" and part.findtext("partID") == "16":
@@ -4495,6 +4510,7 @@ class Composer:
         if ddo.findtext("bounds"):
             ddo.set("_donor_bounds", ddo.findtext("bounds"))
         place_obj(ddo, self.fp_y[col], 16 + 300 * col)
+        settle_element(ddo)
         self.fp_y[col] += max(lvheap.size_of(ddo)[0], 24) + 32
         # z-order lists run NEWEST FIRST in LabVIEW's own files (ddoList and termList run
         # oldest first); appending made the first control LabVIEW's insane one ({flags} 0x1000)

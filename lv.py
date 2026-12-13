@@ -321,6 +321,15 @@ class LabVIEW_:
             v.SaveInstrument()
         self.call(go)
 
+    def panel_window(self, vi, width, height):
+        """Make the front panel window show this much of the panel."""
+        def go(app):
+            v = _open(app, vi)
+            left, top = v.FPWinPanelBounds[:2]
+            v.FPWinPanelBounds = left, top, left + width, top + height
+            v.SaveInstrument()
+        self.call(go)
+
     def link(self, vi, jobs):
         """Make controls and constants instances of a typedef again. jobs: [(uid, .ctl, kind)]. Returns the errors."""
         helper = _helper("link")
@@ -834,7 +843,7 @@ def cmd_write(paths, opt):
                                        + ("\n  (it was broken before too, these lines are new)" if before else ""))
                         state = "STILL BROKEN as before, no new errors: " + "; ".join(errors)
                     if how == "new":
-                        draft = _tidy(lv, draft)
+                        draft = _tidy(lv, draft, "<?lvmcp window" in new)
                     if how == "new" or swap:
                         notes += _overlaps(lv, draft, v if swap else None)
                 if lv and swap:
@@ -851,19 +860,23 @@ def cmd_write(paths, opt):
     return bad
 
 
-def _tidy(lv, draft):
+def _tidy(lv, draft, sized):
     """Lay out a new VI: the diagram with LabVIEW's Clean Up Diagram, which knows nothing of comments, so those that end up
-    on top of something move. Returns the file to go on with, the draft as it was if LabVIEW changed more than the layout."""
+    on top of something move, and the front panel in columns, in a window of its size unless the text has one. Returns the
+    file to go on with, the draft as it was if LabVIEW changed more than the layout."""
     import lvlayout
     tidy = draft.with_name(draft.name.replace(".lv-draft", ".lv-draft2"))
     shutil.copyfile(draft, tidy)
     try:
         s = lvlayout.scene(tidy)
-        lv.arrange(tidy, [("clean", {})])
+        lv.arrange(tidy, [("clean", {})] + [("move", {"uid": int(e.get("uid")), "to": [0, 0]}) for e in lvlayout.controls(s)])
         s, at = _layout(lv, tidy, s)
         moves = lvlayout.free_comments(lvlayout.rooms(tidy, s, at), s, at)
-        if moves:
-            lv.arrange(tidy, [("move", {"uid": int(u), "to": [*to]}) for u, to in moves.items()])
+        spots, (width, height) = lvlayout.panel(s, at)
+        if moves or spots:
+            lv.arrange(tidy, [("move", {"uid": int(u), "to": [*to]}) for u, to in (moves | spots).items()])
+        if spots and not sized:
+            lv.panel_window(tidy, min(max(width, 320), 1400), min(max(height, 200), 800))
         if _code(tidy) == _code(draft) and not lv.errors(tidy):
             _new_size(tidy)
             _drop(draft)
