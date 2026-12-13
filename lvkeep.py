@@ -93,6 +93,12 @@ class Keep:
             self.shift, self.pages = {}, {}
             self.controls, self.holders = self.cut(r.b)
             self.decorations = self.drawn(r.b)
+            calls = [n for n in r.b.bd.iter("SL__arrayElement") if n.get("class") == "polyIUse" and n.find("connectorTM") is not None]
+            self.calls = {n.get("uid"): r.b.heap_type_tree(int(lvheap.TYPEID_RE.fullmatch(n.findtext("connectorTM")).group(1))) for n in calls}
+            self.selectors = {n.get("uid"): (self.part(r.b, n.find("instanceSelector")), harvest_parts.resolve_types(r.b, n.find("instanceSelector")))
+                              for n in calls if n.find("instanceSelector") is not None}
+            self.polys = {self.target(p): (p, r.b.tree(r.b.flat_of_consolidated(int(p.find("TypeDesc").get("TypeID")))))
+                          for p in r.b.main.iter("VIPV")}
             at = Path(r.b.main_xml).parent
             self.files = {s: (at / s.get("File")).read_bytes() for s in r.b.main.iter("Section") if s.get("File")
                           and (at / s.get("File")).is_file()}
@@ -249,6 +255,7 @@ class Keep:
         if part is None or was is None or now is None or was.tag != now.tag or look(was) != look(now) \
                 or body(part[1][0]) != body(td):
             return False
+        self.taken.add(uid)
         heap = self.own(c, part)
         lvheap.set_typeids(heap, [c.heap_tid(td if t.get("Type") == "TypeDef" else t) for t in part[1]])
         own = heap.find("ddo")
@@ -307,8 +314,7 @@ class Keep:
             if old and el.tag not in ("Control", "Indicator", "Constant"):
                 self.same_size(obj)
             if old and el.tag == "FreeLabel" and el.get("comment") == self.text[u].get("comment"):
-                q = rect(obj)
-                put(obj, (q[0], q[1], q[0] + old[2] - old[0], q[1] + old[3] - old[1]))
+                self.same_text(obj, self.heap.full[u])
             h, w = lvheap.size_of(obj)
             if obj.get("uid") in self.frames:
                 h, w, old = self.sequence(obj, old)
@@ -432,6 +438,13 @@ class Keep:
         if p is None or i is None:
             return p[0] if p else None
         return p[0] - rect(at[i][0])[0] + at[i][2]            # its object is not at its final place yet
+
+    def same_text(self, lab, was):
+        """A comment the text did not change is the old one: its size, fonts, colours and alignment."""
+        new = self.own(self.c, (was, []))
+        for e in new.findall("attachment"):                   # an arrow to a node, whose other end is in the diagram
+            new.remove(e)
+        lab[:] = new[:]
 
     def same_size(self, n):
         """A node with the terminals it had gets the size it had: a formula's box, the width of a Bundle By Name."""
@@ -593,6 +606,7 @@ class Keep:
         t, l = rect(obj)[:2]
         aixml2vi.place_obj(obj, top, left)
         if obj.get("class") == "flatSequence":
+            put(obj, (top, left, top + h, left + w))
             for f in obj.find("sequenceList"):
                 srn = f.find("diagramList")[0].find("nodeList/SL__arrayElement[@class='sRN']")
                 q = rect(srn)
@@ -651,6 +665,11 @@ class Keep:
         for s, d in owners:
             lab = self.label(d)
             if lab is not None:
+                was = self.heap.full.get(s.get("uid"))
+                for o in was.iter("SL__arrayElement") if was is not None else ():
+                    if o.get("class") == "label" and o.findtext("partID") == "8024" and o.findtext("textRec/text") == lab.findtext("textRec/text"):
+                        self.same_text(lab, o)
+                        break
                 (t, l), c = rect(s)[:2], rect(s, "contRect")
                 top = c[0] - t if s.get("class") != "sequenceFrame" else c[0]
                 left = c[1] - l
@@ -674,6 +693,7 @@ class Keep:
         import aixml2vi
         old = {e.get("uid"): rect(e)[:2] for e in self.fp.iter("ddo") if e.get("uid") and e.find("bounds") is not None}
         old |= {u: (old[u][0] + y, old[u][1] + x) for u, (y, x) in self.shift.items()}
+        self.spots = old
         paged = {u: t for t, pages in self.pages.items() for page in pages for u in page if u}
         for u, tab in paged.items():                          # a tab control that is gone: its controls are like new ones
             if tab not in self.c._by_uid:
@@ -717,6 +737,12 @@ class Keep:
     def decorate(self):
         """What the text does not hold of the panel: its decorations and free labels, what is in front of what, the
         colours of the pane."""
+        import aixml2vi
+        for p in self.c.fp.iter("ddo"):                       # scales count from the panel's corner: they stay with their control
+            u = p.get("uid")
+            if u in self.taken and p.get("_donor_bounds") and self.spots.get(u) == rect(p)[:2]:
+                del p.attrib["_donor_bounds"]
+                aixml2vi.shift_scale_ends(p, *(-k for k in self.shift.get(u, (0, 0))))
         ours, theirs = (fp.find("root/paneHierarchy") for fp in (self.c.fp, self.fp))
         z = ours.find("zPlaneList")
         flat = {p.find("ddo").get("uid"): p for p in z if p.find("ddo") is not None}
@@ -744,9 +770,51 @@ class Keep:
                 if a is not None and b is not None:
                     b.text = a.text
 
+    def polymorphic(self):
+        """The composer calls the instance of a polymorphic VI. Make that a call of the polymorphic VI again, with its
+        selector, where the text has the same instance. To be called before the composer writes the links."""
+        back, links = set(), self.main.find("LIbd/Section/BDHP")
+        there = {int(o.text, 0): p for p in (links.iter("PUPV") if links is not None else ()) for o in p.iter("Offset")}
+        for u, was in self.heap.full.items():
+            n, el, link = self.now.full.get(u), self.c._by_uid.get(u), there.get(int(u))
+            if u not in self.calls or n is None or n.get("class") != "iUse" or link is None or link.get("LinkSaveFlag") != "0" \
+                    or self.target(link) not in self.polys or any(el.get(k) != self.text[u].get(k) for k in ("target", "instance")):
+                continue
+            n.set("class", "polyIUse")
+            n.find("objFlags").text = was.findtext("objFlags")
+            for d in n.iterfind("termList/*/dco"):
+                d.set("class", "polyIUseDCO")
+            n.find("connectorTM").text = "TypeID(%d)" % self.c.heap_tid(self.calls[u])
+            if was.find("preferredInstIndex") is not None:
+                n.append(copy.deepcopy(was.find("preferredInstIndex")))
+            if u in self.selectors:
+                n.append(self.own(self.c, self.selectors[u]))
+                lvheap.set_typeids(n[-1], [self.c.heap_tid(t) for t in self.selectors[u][1]])
+            back.add(int(u))
+        for p in {id(there[u]): there[u] for u in back}.values():
+            p = copy.deepcopy(p)
+            for o in list(p.find("LinkOffsetList")):
+                if int(o.text, 0) not in back:
+                    p.find("LinkOffsetList").remove(o)
+            self.c.main.find("LIbd/Section/BDHP").append(p)
+            vi, td = self.polys[self.target(p)]
+            vi = copy.deepcopy(vi)
+            vi.find("TypeDesc").set("TypeID", str(self.c.types.use(self.c.types.register(td))))
+            self.c.main.find("LIvi/Section/LVIN").append(vi)
+
+    @staticmethod
+    def target(link):
+        """The VI that a link record names."""
+        return tuple(s.text for s in link.iterfind("LinkSaveQualName/String"))
+
     def scroll(self):
-        """How far the old panel is scrolled."""
+        """How far the old panel is scrolled, and where its pane starts in the window."""
         ours, theirs = (fp.find("root/paneHierarchy") for fp in (self.c.fp, self.fp))
+        if theirs is not None and theirs.get("class") == ours.get("class") and self.fp.find("pBounds") is not None:
+            t, l = rect(self.fp, "pBounds")[:2]
+            for e, tag in ((self.c.fp, "pBounds"), (ours, "bounds")):
+                a = rect(e, tag)
+                put(e, (t, l, t + a[2] - a[0], l + a[3] - a[1]), tag)
         if theirs is not None and theirs.get("class") == ours.get("class") and theirs.find("origin") is not None:
             if ours.find("origin") is None:
                 ours.insert(list(ours).index(ours.find("docBounds")), ET.Element("origin"))
