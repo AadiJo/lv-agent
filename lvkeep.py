@@ -606,7 +606,7 @@ class Keep:
 
     def structure(self, s, el, old):
         """Lay out a structure's inside. Returns its height, width and old rectangle."""
-        u, was = el.get("uid"), self.heap.full.get(el.get("uid"))
+        was = self.heap.full.get(el.get("uid"))
         ds = self.inner[s.get("uid")]
         same = old is not None and was is not None and was.get("class") == s.get("class")
         if same:
