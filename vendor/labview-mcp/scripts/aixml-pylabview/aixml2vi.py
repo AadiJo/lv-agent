@@ -4064,10 +4064,6 @@ class Composer:
         it takes the control's final bounds (TYPEDEF_BOUND_REPORT has the measurement)."""
         self.typedef_links = {}
         for where, outer, ddo, td, ctl in self.typedef_binds:
-            if where == "fp" and self.keep and self.keep.holder(self, outer, ddo, td):   # lv-agent patch 12
-                self.typedef_links.setdefault(os.path.normcase(unescape(ctl)), (unescape(ctl), td, [], []))[
-                    2].append(int(ddo.get("uid")))
-                continue
             inner = lvheap.strip_label(next(c for c in td if c.tag == "TypeDesc"))
             inner.attrib.pop("Nested", None)
             fp = where == "fp"
@@ -4388,8 +4384,8 @@ class Composer:
         else:
             fpdco, src, h, _ = self.build_ddo(tree, is_ind, "fpdco", None, force_class=look_key or force)
         # ctl= naming a typedef: composed BOUND (TYPEDEF_BOUND_REPORT), its holder made after layout
-        bound = self._typedef_binding(el, tree, name, "control",
-                                      plain_look=force is None and not xctl and look_key is None)
+        bound = None if own is not None else self._typedef_binding(     # lv-agent patch 12: it brings its own holder
+            el, tree, name, "control", plain_look=force is None and not xctl and look_key is None)
         if bound is not None:
             self.typedef_binds.append(("fp", fpdco, fpdco.find("ddo"), bound, el.get("ctl")))
         self._listbox_rsrc = None
@@ -4775,7 +4771,7 @@ class Composer:
         term, src = (own, "the VI itself") if own is not None else self.build_ddo(tree, None, "const", None)[:2]
         dco = term.find("dco")
         ddo = dco.find("ddo")
-        bound = self._typedef_binding(el, tree, name, "constant", plain_look=True)
+        bound = None if own is not None else self._typedef_binding(el, tree, name, "constant", plain_look=True)
         if bound is not None:
             self.typedef_binds.append(("bd", dco, ddo, bound, el.get("ctl")))
         old = int(ddo.get("uid"))
@@ -10400,6 +10396,8 @@ class Composer:
             link["rec"] = rec
         self.write_class_links(lvin, bdhp, path_ref)
         self.write_typedef_links(lvin, path_ref, attrs)
+        if self.keep:                                           # lv-agent patch 12
+            self.keep.link()
         self.write_xctl_links(lvin, path_ref)
         self.write_dotnet_links(lvin)
         self.write_clfn_links(bdhp, path_ref)

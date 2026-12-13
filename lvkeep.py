@@ -5,7 +5,7 @@ old VI knows: nodes, constants, terminals, structures, tunnels and panel control
 they were. New objects go beside what they are wired to. Where there is no room, what lies right of them moves right and
 the structures around them grow, as Ctrl+drag does by hand. Wires whose two ends are old keep their corners.
 
-What the text does not hold stays as it was too: the look of controls, constants and labels, decorations, pictures, the
+What the text does not hold stays as it was too: the look of controls, constants and labels, typedefs, decorations, pictures, the
 pages of a tab control, the icon, the window and the VI properties.
 
 Rectangles are (top, left, bottom, right), as in the file, relative to the diagram that holds the object.
@@ -33,6 +33,20 @@ def rect(e, tag="bounds"):
 
 def put(e, r, tag="bounds"):
     e.find(tag).text = lvheap.fmt_bounds(r)
+
+
+def linked(e):
+    """The typedef instances in an object."""
+    return [x for x in e.iter() if x.get("class") == "typeDef" and len(x)]
+
+
+def bare(tree):
+    """A type without the typedefs in it, as the text has it."""
+    while tree.get("Type") == "TypeDef":
+        tree = tree.find("TypeDesc")
+    out = ET.Element(tree.tag, {k: v for k, v in tree.attrib.items() if k != "Nested"})
+    out.extend(bare(c) if c.tag == "TypeDesc" else copy.copy(c) for c in tree)
+    return out
 
 
 def hits(a, b, gap=0):
@@ -90,8 +104,14 @@ class Keep:
         with tempfile.TemporaryDirectory() as tmp:
             r = vi2aixml.Reader(lvheap.extract(str(vi), tmp), vi_path=str(vi))
             root = r.read()
+            vi2aixml.set_typedef_ctls(root, r.b.main, str(vi))
             self.shift, self.pages = {}, {}
-            self.controls, self.holders = self.cut(r.b)
+            self.controls = self.cut(r.b)
+            self.links = {(tag, int(o.text, 0)): p for tag in ("FPHP", "BDHP") for p in r.b.main.iterfind(f".//{tag}/TDCC")
+                          for o in p.iter("Offset")}
+            self.ctls = {self.target(p): (p, r.b.tree(r.b.flat_of_consolidated(int(p.find("TypeDesc").get("TypeID")))))
+                         for p in r.b.main.iter("VICC")}
+            self.typedefs = []                                # (object in the new VI, its old link), see link()
             self.decorations = self.drawn(r.b)
             calls = [n for n in r.b.bd.iter("SL__arrayElement") if n.get("class") == "polyIUse" and n.find("connectorTM") is not None]
             self.calls = {n.get("uid"): r.b.heap_type_tree(int(lvheap.TYPEID_RE.fullmatch(n.findtext("connectorTM")).group(1))) for n in calls}
@@ -115,24 +135,21 @@ class Keep:
 
     def cut(self, b):
         """Every control on the panel and constant on the diagram in the form of the composer's parts: uid -> (heap, its
-        types). The second table has the controls that are an instance of a typedef."""
-        out, holders = {}, {}
+        types)."""
+        out = {}
         for p in [*b.fp.iter("SL__arrayElement"), *b.bd.iter("SL__arrayElement")]:
             if p.get("class") == "fPDCO" and p.find(".//*[@class='tabControl']") is not None:
                 p = self.emptied(p)
             ddo = p.find("ddo") if p.get("class") == "fPDCO" else p.find("dco/ddo") if p.find("dco/ConstValue") is not None \
                 or p.find("dco[@class='bDConstDCO']") is not None else None
-            linked = [e for e in p.iter() if e.get("class") in ("typeDef", "xControl", "udClassDDO")]
-            if ddo is None or linked not in ([], [ddo]) or linked and ddo.get("class") != "typeDef":
-                continue                                      # linked to another file: the composer builds it with its link
+            if ddo is None or any(e.get("class") in ("xControl", "udClassDDO") for e in p.iter()) \
+                    or ddo.get("class") == "typeDef" and p.find(".//*[@class='tabControl']") is not None:
+                continue                                      # the composer builds these, with their links
             own = {e.get("uid") for e in p.iter() if e.get("class") or len(e) or e.text}
             if any(e.get("uid") and e.get("uid") not in own for e in p.iter()):
                 continue                                      # it names an object elsewhere on the panel
-            types = harvest_parts.resolve_types(b, p)
-            if any(t.get("Type") == "TypeDef" for tree in types for t in list(tree.iter("TypeDesc"))[bool(linked):]):
-                continue
-            (holders if linked else out)[ddo.get("uid")] = Keep.part(b, p), types
-        return out, holders
+            out[ddo.get("uid")] = Keep.part(b, p), harvest_parts.resolve_types(b, p)
+        return out
 
     def emptied(self, tab):
         """A copy of a tab control without the controls on its pages. `self.pages` gets, for each page, what it shows
@@ -208,16 +225,26 @@ class Keep:
         look = lambda e: {k: v for k, v in e.attrib.items() if k not in self.SET}
         if part is None or was is None or was.tag != el.tag or look(was) != look(el):
             return None
-        types, ddo = part[1], next(part[0].iter("ddo"))
-        if aixml2vi.type_sig(types[0]) != aixml2vi.type_sig(tree):
+        types, ddo, name = copy.deepcopy(part[1]), next(part[0].iter("ddo")), tree.get("Label") or ""
+        shape = aixml2vi.type_sig(bare(tree))
+        if aixml2vi.type_sig(bare(types[0])) != shape:
             return None
-        if el.tag == "Constant" and was.get("value") != el.get("value") and ddo.get("class") not in ("stdColorNum", "stdRing", "stdBool"):
+        links = [("FPHP" if el.tag != "Constant" else "BDHP", int(e.get("uid"))) for e in linked(part[0])]
+        if any(k not in self.links or self.target(self.links[k]) not in self.ctls for k in links):
+            return None
+        kind = aixml2vi.typedef_body(ddo) if ddo.get("class") == "typeDef" else ddo
+        if el.tag == "Constant" and was.get("value") != el.get("value") and kind.get("class") not in ("stdColorNum", "stdRing", "stdBool"):
             return None                                       # its box was as wide as the old value
         heap = self.own(c, part)
-        same = aixml2vi.type_sig(types[0])
-        lvheap.set_typeids(heap, [c.heap_tid(tree if aixml2vi.type_sig(t) == same else t) for t in types])
+        self.typedefs += zip(linked(heap), (self.links[k] for k in links))
+        for i, t in enumerate(types):
+            if not any(e.get("Type") == "TypeDef" for e in t.iter()):
+                types[i] = tree if aixml2vi.type_sig(t) == shape else t
+            elif name and aixml2vi.typedef_inner(t).get("Label") == was.get("_name") and aixml2vi.type_sig(bare(t)) == shape:
+                aixml2vi.typedef_inner(t).set("Label", name)
+        lvheap.set_typeids(heap, [c.heap_tid(t) for t in types])
         if was.get("_name") != el.get("_name"):
-            c._set_label(next(heap.iter("ddo")), tree.get("Label") or "")
+            c._set_label(next(heap.iter("ddo")), name)
         self.taken.add(el.get("uid"))
         return heap
 
@@ -242,29 +269,6 @@ class Keep:
                     new.append(copy.deepcopy(font))
                 e.text = str(n)
         return c.instantiate("", part=(heap, part[1], ""))[0]
-
-    def holder(self, c, outer, ddo, td):
-        """Put the old VI's own instance of typedef td in the place of control ddo, if the text did not change it."""
-        import aixml2vi
-        uid = ddo.get("uid")
-        part, was = self.holders.get(uid), self.text.get(uid)
-        now = next((e for e in c._elements if e.get("uid") == uid), None)
-        pane = ("conIdx", "connection", "inputs", "outputs", "uid_parent", "_id", "value")
-        look = lambda e: {k: v for k, v in e.attrib.items() if k not in pane}
-        body = lambda t: aixml2vi._type_shape(next(x for x in t if x.tag == "TypeDesc"))
-        if part is None or was is None or now is None or was.tag != now.tag or look(was) != look(now) \
-                or body(part[1][0]) != body(td):
-            return False
-        self.taken.add(uid)
-        heap = self.own(c, part)
-        lvheap.set_typeids(heap, [c.heap_tid(td if t.get("Type") == "TypeDef" else t) for t in part[1]])
-        own = heap.find("ddo")
-        own.set("uid", uid)
-        own.set("_donor_bounds", own.findtext("bounds"))
-        aixml2vi.place_obj(own, *rect(ddo)[:2])
-        outer.find("typeDesc").text = heap.findtext("typeDesc")
-        outer[list(outer).index(ddo)] = own
-        return True
 
     def old_rect(self, uid):
         e = self.heap.full.get(self.terminal.get(uid, uid))
@@ -836,6 +840,29 @@ class Keep:
             vi = copy.deepcopy(vi)
             vi.find("TypeDesc").set("TypeID", str(self.c.types.use(self.c.types.register(td))))
             self.c.main.find("LIvi/Section/LVIN").append(vi)
+
+    def link(self):
+        """Link the typedef instances that came from the old VI to their .ctl files as they were. To be called after the
+        composer wrote the links of its own ones."""
+        fresh = {}
+        for e, was in self.typedefs:
+            fresh.setdefault(id(was), (was, []))[1].append(e)
+        panel = {id(e) for e in self.c.fp.iter()}
+        for was, objects in fresh.values():
+            name, info = self.target(was), self.c.main.find("LIvi/Section/LVIN")
+            to = self.c.main.find("LIfp/Section/FPHP" if id(objects[0]) in panel else "LIbd/Section/BDHP")
+            new = next((p for p in to.iterfind("TDCC") if self.target(p) == name), None)
+            if new is None:
+                new = copy.deepcopy(was)
+                new.find("LinkOffsetList")[:] = []
+                to.append(new)
+            for e in objects:
+                ET.SubElement(new.find("LinkOffsetList"), "Offset").text = "0x%04X" % int(e.get("uid"))
+            if not any(self.target(p) == name for p in info.iterfind("VICC")):
+                rec, tree = self.ctls[name]
+                rec = copy.deepcopy(rec)
+                rec.find("TypeDesc").set("TypeID", str(self.c.types.use(self.c.types.register(tree))))
+                info.append(rec)
 
     @staticmethod
     def target(link):
