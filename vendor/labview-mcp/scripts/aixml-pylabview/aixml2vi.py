@@ -15138,7 +15138,7 @@ class Composer:
         lines = text.split("\n")
         h = 16 * len(lines) + 2
         w = 6 * max(len(l) for l in lines) + 10
-        lab = ET.Element("SL__arrayElement", {"class": "label", "uid": str(self.alloc())})
+        lab = ET.Element("SL__arrayElement", {"class": "label", "uid": str(self.claim(el.get("uid")))})  # lv-agent patch 8
         ET.SubElement(lab, "objFlags").text = self.LABEL_FLAGS
         ET.SubElement(lab, "howGrow").text = "240"
         ET.SubElement(lab, "bounds").text = lvheap.fmt_bounds((0, 0, h, w))
@@ -15945,6 +15945,45 @@ class Composer:
                     c.text = "(%d, %d)" % (-(frame[1] + kk[0]), -(frame[0] + kk[1]))
                     arr.insert(at + i, c)
 
+    @staticmethod
+    def cluster_frame(clus, parent):
+        """Where a cluster constant is in the frame that draws it (see _set_cluster_frames), as (top, left).
+        (Its own function for lv-agent patch 12.)"""
+        t, l = lvheap.parse_bounds(clus.findtext("bounds"))[:2]
+        frame, e = None, clus
+        while e in parent:
+            e = parent[e]
+            if e.get("class") == "indArr" and e.find("bounds") is not None:
+                # a cluster that is an ARRAY's element sits in the array's frame: NI's t74
+                # element at (3, 54) in an array at (159, 287) carries docBounds (-162, -341)
+                at_, al_ = lvheap.parse_bounds(e.findtext("bounds"))[:2]
+                t, l = t + at_, l + al_
+                continue
+            if e.get("class") in ("stdMeasureData", "typeDef") and e.find("bounds") is not None:
+                # (typeDef: lv-agent patch 12, a typedef's holder is a box around the object)
+                # the cluster inside a WAVEFORM element sits at the waveform's place in the
+                # array: NI's build of a one-constant probe, element (3, 63) in an array at
+                # (190, 294), carries docBounds (-193, -357) (2026-10-30)
+                wt, wl = lvheap.parse_bounds(e.findtext("bounds"))[:2]
+                t, l = t + wt, l + wl
+                continue
+            if e.get("class") == "stdClust":
+                pp = e.find("paneHierarchy")
+                pdt, pdl = lvheap.parse_bounds(pp.findtext("docBounds"))[:2]
+                ppt, ppl = lvheap.parse_bounds(pp.findtext("bounds"))[:2]
+                frame = (t - pdt + ppt, l - pdl + ppl)
+                break
+            if e.get("class") == "bDConstDCO":
+                at, al = t, l
+                while e in parent:
+                    e = parent[e]
+                    if e.find("diagramList") is not None and e.find("bounds") is not None:
+                        st, sl = lvheap.parse_bounds(e.findtext("bounds"))[:2]
+                        at, al = at + st, al + sl
+                frame = (at, al)
+                break
+        return frame
+
     def _set_cluster_frames(self, heap, parent):
         """A cluster CONSTANT's docBounds and pane origin, now that every position is final.
         docBounds is the NEGATED place of the cluster in the frame that draws it - its absolute
@@ -15957,50 +15996,19 @@ class Composer:
         in a loop included (2026-10-12)."""
         marked = [e for e in heap.iter() if e.get(self.CLUSTER_ORIGIN) is not None]
         for clus in marked:
-            own = clus.attrib.pop(self.CLUSTER_ORIGIN) == "own"      # lv-agent patch 12: it was right where it was
+            own = clus.attrib.pop(self.CLUSTER_ORIGIN)               # lv-agent patch 12: "top,left" of one from the old VI
             pane = clus.find("paneHierarchy")
             if heap is self.fp or pane is None or pane.find("origin") is None:
                 continue
-            t, l = lvheap.parse_bounds(clus.findtext("bounds"))[:2]
-            frame, e = None, clus
-            while e in parent:
-                e = parent[e]
-                if e.get("class") == "indArr" and e.find("bounds") is not None:
-                    # a cluster that is an ARRAY's element sits in the array's frame: NI's t74
-                    # element at (3, 54) in an array at (159, 287) carries docBounds (-162, -341)
-                    at_, al_ = lvheap.parse_bounds(e.findtext("bounds"))[:2]
-                    t, l = t + at_, l + al_
-                    continue
-                if e.get("class") in ("stdMeasureData", "typeDef") and e.find("bounds") is not None:
-                    # (typeDef: lv-agent patch 12, a typedef's holder is a box around the object)
-                    # the cluster inside a WAVEFORM element sits at the waveform's place in the
-                    # array: NI's build of a one-constant probe, element (3, 63) in an array at
-                    # (190, 294), carries docBounds (-193, -357) (2026-10-30)
-                    wt, wl = lvheap.parse_bounds(e.findtext("bounds"))[:2]
-                    t, l = t + wt, l + wl
-                    continue
-                if e.get("class") == "stdClust":
-                    pp = e.find("paneHierarchy")
-                    pdt, pdl = lvheap.parse_bounds(pp.findtext("docBounds"))[:2]
-                    ppt, ppl = lvheap.parse_bounds(pp.findtext("bounds"))[:2]
-                    frame = (t - pdt + ppt, l - pdl + ppl)
-                    break
-                if e.get("class") == "bDConstDCO":
-                    at, al = t, l
-                    while e in parent:
-                        e = parent[e]
-                        if e.find("diagramList") is not None and e.find("bounds") is not None:
-                            st, sl = lvheap.parse_bounds(e.findtext("bounds"))[:2]
-                            at, al = at + st, al + sl
-                    frame = (at, al)
-                    break
+            frame = self.cluster_frame(clus, parent)
             if frame is None:
                 continue
             doc = pane.find("docBounds")
             dt, dl = lvheap.parse_bounds(doc.text)[:2]
             dy, dx = -frame[0] - dt, -frame[1] - dl
-            if own and not dy and not dx:
-                continue
+            own = [int(n) for n in own.split(",")] if "," in own else None
+            if own:                                                  # its numbers were right there, so they move as it did:
+                dy, dx = own[0] - frame[0], own[1] - frame[1]        # docBounds alone does not tell (108 of 114 in the corpus)
             _shift_bounds(doc, dy, dx)
             for f in pane.find("zPlaneList"):
                 _shift_bounds(f.find("bounds"), dy, dx)

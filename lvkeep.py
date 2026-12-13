@@ -136,6 +136,7 @@ class Keep:
         self.fp = r.b.fp
         self.taken = set()                                    # ids of the new VI's controls that are the old one's own
         self.heap = Heap(r.b.bd)
+        self.up = {e: p for p in r.b.bd.iter() for e in p}
         self.text = {e.get("uid"): e for e in root.iter() if e.get("uid")}
         self.owner = {t: o[0].get("uid") for t, o in r.term_owner.items() if isinstance(o, tuple)}
         self.terminal = {u: t for t, u in self.owner.items() if self.heap.full.get(t) is not None and self.heap.full[t].get("class") == "fPTerm"}
@@ -278,11 +279,11 @@ class Keep:
                 if n == len(have):
                     new.append(copy.deepcopy(font))
                 e.text = str(n)
-        heap = c.instantiate("", part=(heap, part[1], ""))[0]
-        for e in heap.iter():
-            if e.get("class") == "stdClust":
-                e.set(c.CLUSTER_ORIGIN, "own")                # the inside of a cluster constant goes by the place on the diagram
-        return heap
+        for e in heap.iter("*"):                              # the inside of a cluster constant goes by the place on the diagram
+            was = self.heap.full.get(e.get("uid")) if e.get("class") == "stdClust" else None
+            if was is not None and was.get("class") == "stdClust" and (at := c.cluster_frame(was, self.up)):
+                e.set(c.CLUSTER_ORIGIN, "%d,%d" % at)
+        return c.instantiate("", part=(heap, part[1], ""))[0]
 
     def old_rect(self, uid):
         e = self.heap.full.get(self.terminal.get(uid, uid))
@@ -319,6 +320,10 @@ class Keep:
         self.tunnels()
         self.labels()
         self.panel()
+        for tag in ("pBounds", "dBounds", "origin"):          # where the diagram's window is, how big, how far scrolled
+            a, b = self.heap.bd.find(tag), c.bd.find(tag)     # (and LabVIEW prints nothing at all with an arrow far outside it)
+            if a is not None and b is not None:
+                b.text = a.text
         total = self.kept + self.moved + self.new
         if n := sum(u not in self.same for ps in self.pictures.values() for u in ps):
             c.report.append(f"{n} pictures or lines on the diagram left off, with the code around them")
@@ -396,25 +401,35 @@ class Keep:
         return self.needs([a[2:] for a in at.values()])
 
     def hang(self, d):
-        """Put the old pictures back on diagram d, behind and in front of what they were. Returns them as diagram() has
-        its objects. The old diagram is the one that most of what d holds was on."""
+        """Put the old pictures back on diagram d, and these and the old comments behind and in front of what they were:
+        a coloured comment often lies under the code. Returns the pictures as diagram() has its objects. The old diagram
+        is the one that most of what d holds was on."""
         was = [self.heap.home[k][0] for _, el in d.placed if el.get("uid") in self.text
                and (k := self.terminal.get(el.get("uid"), el.get("uid"))) in self.heap.home]
-        was = max(was, key=was.count) if was else None
-        old = self.pictures.get(was.get("uid"), {}) if was is not None else {}
-        if not old or any(u in self.same for u in old):
+        if not was:
             return {}
-        name, out, after = {o.get("uid"): el.get("uid") for o, el in d.placed}, {}, None
-        for p in reversed(was.find("zPlaneList")):            # front to back, so from the back
-            here = next((i for i, o in enumerate(d.z) if p.get("uid") in (o.get("uid"), name.get(o.get("uid")))), None)
-            if p.get("uid") in old:
-                new = self.own(self.c, (old[p.get("uid")], []))
-                self.same[p.get("uid")] = new.get("uid")
-                d.z.insert(len(d.z) if after is None else list(d.z).index(after), new)
-                out[id(new)] = [new, None, *rect(new)[:2], *lvheap.size_of(new)]
-                after = new
-            elif here is not None:
-                after = d.z[here]
+        was = max(was, key=was.count)
+        old = self.pictures.get(was.get("uid"), {})
+        if any(u in self.same for u in old):                  # they went to another diagram already
+            old = {}
+        here = {u: o for o, el in d.placed for u in (self.terminal.get(el.get("uid")), el.get("uid"))}
+        notes = {el.get("uid") for _, el in d.placed if el.tag == "FreeLabel"}
+        out, after = {}, None
+        for u in [p.get("uid") for p in was.find("zPlaneList")][::-1]:     # front to back, so from the back
+            o = here.get(u)
+            if u in old:
+                o = self.own(self.c, (old[u], []))
+                self.same[u] = o.get("uid")
+                out[id(o)] = [o, None, *rect(o)[:2], *lvheap.size_of(o)]
+            elif o is None or o not in list(d.z):
+                continue
+            elif u in notes:
+                d.z.remove(o)
+            else:
+                after = o
+                continue
+            d.z.insert(len(d.z) if after is None else list(d.z).index(after), o)
+            after = o
         return out
 
     def tie(self):
@@ -517,7 +532,8 @@ class Keep:
         was = self.heap.full.get(n.get("uid"))
         if n.get("uid") in self.inner or n.get("uid") in self.frames or was is None or was.get("class") != n.get("class"):
             return
-        side = lambda h, e: [(h.dco(t.get("uid")), int(h.full[t.get("uid")].findtext("dco/objFlags") or 0) & 1) for t in e.find("termList") or ()]
+        side = lambda h, e: sorted(((h.dco(t.get("uid")), int(h.full[t.get("uid")].findtext("dco/objFlags") or 0) & 1)
+                                    for t in e.find("termList") or ()), key=lambda x: x[1])   # inputs and outputs can be mixed in the list
         a, b = side(self.heap, was), side(self.now, n)
         if [(x is None, o) for x, o in a] != [(x is None, o) for x, o in b] or not a:
             return
@@ -526,6 +542,9 @@ class Keep:
         if n.find("contRect") is not None:
             q = rect(n, "contRect")
             put(n, (q[0], q[1], q[2] + h - h0, q[3] + w - w0), "contRect")
+        for k in ("lineNumbers/view", "formula/view"):        # the margins of a formula's text
+            if was.find(k) is not None and n.find(k) is not None:
+                n.find(k).text = was.findtext(k)
         for (x, _), (y, _) in zip(a, b):
             if x is not None:
                 put(y, rect(x, "termBounds"), "termBounds")
