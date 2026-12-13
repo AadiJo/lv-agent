@@ -5,6 +5,9 @@ old VI knows: nodes, constants, terminals, structures, tunnels and panel control
 they were. New objects go beside what they are wired to. Where there is no room, what lies right of them moves right and
 the structures around them grow, as Ctrl+drag does by hand. Wires whose two ends are old keep their corners.
 
+What the text does not hold stays as it was too: the look of controls, constants and labels, decorations, pictures, the
+pages of a tab control, the icon, the window and the VI properties.
+
 Rectangles are (top, left, bottom, right), as in the file, relative to the diagram that holds the object.
 """
 import copy
@@ -87,6 +90,7 @@ class Keep:
         with tempfile.TemporaryDirectory() as tmp:
             r = vi2aixml.Reader(lvheap.extract(str(vi), tmp), vi_path=str(vi))
             root = r.read()
+            self.shift, self.pages = {}, {}
             self.controls, self.holders = self.cut(r.b)
             self.decorations = self.drawn(r.b)
             at = Path(r.b.main_xml).parent
@@ -103,12 +107,13 @@ class Keep:
 
     # ---- the old VI ----------------------------------------------------------------------------------------------
 
-    @staticmethod
-    def cut(b):
+    def cut(self, b):
         """Every control on the panel and constant on the diagram in the form of the composer's parts: uid -> (heap, its
         types). The second table has the controls that are an instance of a typedef."""
         out, holders = {}, {}
         for p in [*b.fp.iter("SL__arrayElement"), *b.bd.iter("SL__arrayElement")]:
+            if p.get("class") == "fPDCO" and p.find(".//*[@class='tabControl']") is not None:
+                p = self.emptied(p)
             ddo = p.find("ddo") if p.get("class") == "fPDCO" else p.find("dco/ddo") if p.find("dco/ConstValue") is not None \
                 or p.find("dco[@class='bDConstDCO']") is not None else None
             linked = [e for e in p.iter() if e.get("class") in ("typeDef", "xControl", "udClassDDO")]
@@ -123,6 +128,32 @@ class Keep:
             (holders if linked else out)[ddo.get("uid")] = Keep.part(b, p), types
         return out, holders
 
+    def emptied(self, tab):
+        """A copy of a tab control without the controls on its pages. `self.pages` gets, for each page, what it shows
+        front to back: the uid of a control, None for a decoration, which stays in the copy."""
+        tab = copy.deepcopy(tab)
+        pages = self.pages[tab.find("ddo").get("uid")] = []
+        for z in tab.iterfind("ddo/pageList/*/zPlaneList"):
+            flat = []
+
+            def walk(objects, y, x):
+                for p in objects:
+                    if p.get("class") == "grouper" and p.find(".//*[@class='stdSubPanel']") is None:
+                        walk([q for q in p.find("partsList") if q.find("partID") is None], y + rect(p)[0], x + rect(p)[1])
+                        continue
+                    u = p.find("ddo").get("uid") if p.get("class") == "fPDCO" else None
+                    if y or x:
+                        if u:
+                            self.shift[u] = y, x
+                        else:
+                            t, l, h, w = rect(p)
+                            put(p, (t + y, l + x, h + y, w + x))
+                    flat.append((u, p))
+            walk(z, 0, 0)
+            z[:] = [p for u, p in flat if not u]
+            pages.append([u for u, _ in flat])
+        return tab
+
     @staticmethod
     def part(b, p):
         """A copy of object p with the pictures and texts that it names in other sections of the file."""
@@ -135,9 +166,9 @@ class Keep:
         return heap
 
     def drawn(self, b):
-        """What is on the panel, front to back: [(control's uid or None, the decoration or None)]. `self.shift` has the
+        """What is on the panel, front to back: [(control's uid or None, the decoration or None)]. `self.shift` gets the
         controls in a group, which count their place from the group's corner."""
-        out, self.shift = [], {}
+        out = []
 
         def walk(objects, y, x):
             for p in objects:
@@ -643,6 +674,13 @@ class Keep:
         import aixml2vi
         old = {e.get("uid"): rect(e)[:2] for e in self.fp.iter("ddo") if e.get("uid") and e.find("bounds") is not None}
         old |= {u: (old[u][0] + y, old[u][1] + x) for u, (y, x) in self.shift.items()}
+        paged = {u: t for t, pages in self.pages.items() for page in pages for u in page if u}
+        for u, tab in paged.items():                          # a tab control that is gone: its controls are like new ones
+            if tab not in self.c._by_uid:
+                old.pop(u, None)
+            elif tab not in self.taken:
+                raise aixml2vi.Unsupported("a tab control whose pages changed in the text, that is itself a typedef or that "
+                                           "holds a subpanel cannot be rebuilt. Make this change in LabVIEW.")
 
         def place(ddo, y, x):
             aixml2vi.place_obj(ddo, y, x)
@@ -658,10 +696,14 @@ class Keep:
                 new.append((ddo, shown(p)))
                 continue
             place(ddo, *was)
-            busy.append((*rect(ddo), shown(p)))
+            if ddo.get("uid") not in paged:
+                busy.append((*rect(ddo), shown(p)))
         if not busy:
             return
-        for ddo, out in new:                                  # under the other controls, or the other indicators
+        for _, d in self.decorations:                         # a text or a picture, not a frame around controls
+            if d is not None and not any(hits(rect(d), b) for b in busy):
+                busy.append((*rect(d), None))
+        for ddo, out in reversed(new):                        # under the other controls, or the other indicators
             h, w = lvheap.size_of(ddo)
             left = min([b[1] for b in busy if b[4] == out] or [b[1] for b in busy])
             top = max(b[2] for b in busy if b[1] < left + w and left < b[3]) + GAP
@@ -677,12 +719,22 @@ class Keep:
         colours of the pane."""
         ours, theirs = (fp.find("root/paneHierarchy") for fp in (self.c.fp, self.fp))
         z = ours.find("zPlaneList")
+        flat = {p.find("ddo").get("uid"): p for p in z if p.find("ddo") is not None}
+        for tab, pages in self.pages.items():                 # the controls go back on their pages
+            for page, was in zip(flat[tab].iterfind("ddo/pageList/*/zPlaneList") if tab in flat else (), pages):
+                rest = iter(list(page))
+                page[:] = [p for u in was if (p := flat.get(u) if u else next(rest)) is not None]
+                page.set("elements", str(len(page)))
+                for p in page:
+                    if p in list(z):
+                        z.remove(p)
         rank = {u: n for n, (u, _) in enumerate(self.decorations) if u}
         own = [(rank.get(p.find("ddo").get("uid") if p.find("ddo") is not None else None, -1), p) for p in z]
         for n, (_, d) in enumerate(self.decorations):
             if d is not None:
                 own.append((n, self.own(self.c, (d, []))))
         z[:] = [p for _, p in sorted(own, key=lambda x: x[0])]
+        z.set("elements", str(len(z)))
         if theirs is None or theirs.get("class") != ours.get("class"):
             return                                            # a panel with splitters: the new one has one pane
         parts = {p.findtext("partID"): p for p in ours.find("partsList")}
@@ -692,8 +744,23 @@ class Keep:
                 if a is not None and b is not None:
                     b.text = a.text
 
+    def scroll(self):
+        """How far the old panel is scrolled."""
+        ours, theirs = (fp.find("root/paneHierarchy") for fp in (self.c.fp, self.fp))
+        if theirs is not None and theirs.get("class") == ours.get("class") and theirs.find("origin") is not None:
+            if ours.find("origin") is None:
+                ours.insert(list(ours).index(ours.find("docBounds")), ET.Element("origin"))
+            ours.find("origin").text = theirs.findtext("origin")
+
+    # the VI Properties that the text has no place for: element -> its attributes, () for all
+    PROPERTIES = {"Execution": ("CloseAfterCall", "ShowFPOnLoad", "RunOnOpen", "ShowFPOnCall", "AllowAutoPrealloc"),
+                  "Execution2": ("DefaultErrorHandling", "ShouldInline", "InlineIfPossible", "AllowPolyTypeAdapt", "ClearIndMask",
+                                 "DefaultGrownView", "ShowPolySelector", "DrawInstanceIcon", "HideInstanceVICaption"),
+                  "Instrument": ("DebugCapable", "PrintAfterExec"), "Unknown": ("AlignGridFP", "AlignGridBD"),
+                  "ButtonsHidden": (), "FrontPanel": (), "Flags0C": (), "Flags12": ()}
+
     def settings(self, out_dir, base, main):
-        """The old VI's icon, the layers of the icon editor, and its automatic error handling."""
+        """The old VI's icon, the layers of the icon editor, and its properties."""
         for tag in ("ICON", "icl4", "icl8"):
             old, new = self.main.find(tag + "/Section"), main.find(tag)
             if old not in self.files:
@@ -711,9 +778,10 @@ class Keep:
             f = Path(out_dir) / new.get("File")
             tags = self.tags(self.files[old]) | self.tags(f.read_bytes())
             f.write_bytes(struct.pack(">I", len(tags)) + b"".join(struct.pack(">I", len(x)) + x for t in tags.items() for x in t))
-        old, new = (m.find("LVSR/Section/Execution2") for m in (self.main, main))
-        if old is not None and new is not None and old.get("DefaultErrorHandling"):
-            new.set("DefaultErrorHandling", old.get("DefaultErrorHandling"))
+        for tag, names in self.PROPERTIES.items():
+            old, new = (m.find("LVSR/Section/" + tag) for m in (self.main, main))
+            if old is not None and new is not None:
+                new.attrib.update({k: v for k, v in old.attrib.items() if not names or k in names})
 
     @staticmethod
     def tags(b):
