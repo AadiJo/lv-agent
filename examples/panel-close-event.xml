@@ -1,0 +1,32 @@
+<VI _name="panel-close-event.vi" description="Skeleton. An event loop that ends on Stop or when the user clicks the panel's close box. Panel Close? is the VI's own FILTER event: its selector names no control, and its Event Filter Node answers Discard? - TRUE keeps the panel open, so the VI can clean up and stop. Copy the shapes, not the file.">
+ <Type id="1">cluster{bool.status,int32.code,string.source}</Type>
+ <Control _name="error in" conIdx="11" connection="required" description="Error from earlier code; with an error the loop ends at once." type="$1" uid="4200" value="[false,0,]"/>
+ <FreeLabel comment="Close box and Stop both end the loop" uid="4290"/>
+ <Structure _name="While Loop" count="4220.value" uid="4220" label="Handle UI events until Stop or close">
+  <ShiftReg uid="4222">
+   <Left inputs="value:4200" outputs="value" uid="4223"/>
+   <Right inputs="value:4281" outputs="value" uid="4224"/>
+  </ShiftReg>
+  <Structure _name="Event Structure" uid="4230">
+   <Tunnel _id="In1" uid="4231" in="4223"/>
+   <CaseFrame selector=" &quot;Stop&quot;\3A Value Change " uid="4400" label="Stop ends the loop">
+    <Tunnel _id="In1" uid="4401"/>
+    <Control _name="Stop" description="Ends the VI." style="latched" type="bool" uid="4403" value="false"/>
+    <Tunnel _id="Out1" uid="4404" in="4403"/>
+    <Tunnel _id="Out2" uid="4405" in="4401"/>
+   </CaseFrame>
+   <CaseFrame selector=" Panel Close? " uid="4500" label="Keep the panel open and stop">
+    <Tunnel _id="In1" uid="4501"/>
+    <Constant _name="Discard" type="bool" uid="4502" value="true"/>
+    <Node _name="Event Filter Node" fields="Discard?" inputs="Discard?:4502" uid="4503"/>
+    <Tunnel _id="Out1" uid="4504" in="4502"/>
+    <Tunnel _id="Out2" uid="4505" in="4501"/>
+   </CaseFrame>
+   <Tunnel _id="Out1" uid="4280"/>
+   <Tunnel _id="Out2" uid="4281"/>
+  </Structure>
+  <Node _name="Or" inputs="x:4280,y:4281" outputs="x .or. y?" uid="4282"/>
+  <Condition inputs="value:4282" uid="4283" value="stop"/>
+ </Structure>
+ <Indicator _name="error out" conIdx="15" connection="recommended" description="error in, or the first error of this VI." type="$1" uid="4299" value="[false,0,]" in="4224"/>
+</VI>
