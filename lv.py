@@ -833,6 +833,8 @@ def cmd_write(paths, opt):
                             raise Fail("LabVIEW says it is broken, nothing written:\n  " + "\n  ".join(fresh)
                                        + ("\n  (it was broken before too, these lines are new)" if before else ""))
                         state = "STILL BROKEN as before, no new errors: " + "; ".join(errors)
+                    if how == "new":
+                        draft = _tidy(lv, draft)
                     if how == "new" or swap:
                         notes += _overlaps(lv, draft, v if swap else None)
                 if lv and swap:
@@ -847,6 +849,30 @@ def cmd_write(paths, opt):
             finally:
                 _drop(draft)
     return bad
+
+
+def _tidy(lv, draft):
+    """Lay out a new VI: the diagram with LabVIEW's Clean Up Diagram, which knows nothing of comments, so those that end up
+    on top of something move. Returns the file to go on with, the draft as it was if LabVIEW changed more than the layout."""
+    import lvlayout
+    tidy = draft.with_name(draft.name.replace(".lv-draft", ".lv-draft2"))
+    shutil.copyfile(draft, tidy)
+    try:
+        s = lvlayout.scene(tidy)
+        lv.arrange(tidy, [("clean", {})])
+        s, at = _layout(lv, tidy, s)
+        moves = lvlayout.free_comments(lvlayout.rooms(tidy, s, at), s, at)
+        if moves:
+            lv.arrange(tidy, [("move", {"uid": int(u), "to": [*to]}) for u, to in moves.items()])
+        if _code(tidy) == _code(draft) and not lv.errors(tidy):
+            _new_size(tidy)
+            _drop(draft)
+            return tidy
+    except Fail:                                              # the layout is a nicety, the code is not
+        if os.environ.get("LV_DEBUG"):
+            traceback.print_exc()
+    _drop(tidy)
+    return draft
 
 
 def _overlaps(lv, vi, old=None):

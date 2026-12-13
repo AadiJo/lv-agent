@@ -224,6 +224,33 @@ def overlaps(found, at):
     return out
 
 
+def free_comments(found, s, at):
+    """Where to put the comments that lie on something, uid -> (x, y): above all the code, or in a structure at the
+    nearest free spot. One that fits nowhere is left out."""
+    comments, out = {e.get("uid") for e in s.root.iter("FreeLabel")}, {}
+    for room in found:
+        busy = [t[2] for t in room.things if t[0] not in comments]
+        busy += [p for w, _ in room.wires for p in _pieces(at[w.uid][4])]
+        for u, _, box in room.things:
+            if u not in comments:
+                continue
+            h, w = box[2] - box[0], box[3] - box[1]
+            if any(lvkeep.hits(box, b) for b in busy):
+                if room.walls:
+                    t, l, b, r = room.walls
+                    spots = [(y, x) for y in range(t + 24, b - h - 12, 6) for x in range(l + 12, r - w - 12, 6)]
+                    spots.sort(key=lambda p: abs(p[0] - box[0]) + abs(p[1] - box[1]))
+                else:
+                    spots = [(min(b[0] for b in busy) - h - 12, min(b[1] for b in busy))]
+                spot = next(((y, x) for y, x in spots if not any(lvkeep.hits((y, x, y + h, x + w), b, 4) for b in busy)), None)
+                if not spot:
+                    continue
+                out[u] = spot[1], spot[0]
+                box = (*spot, spot[0] + h, spot[1] + w)
+            busy.append(box)
+    return out
+
+
 def _pieces(joints):
     """The straight pieces of a wire as rectangles, as thick as `hits` needs to see them at all."""
     for line in paths(joints):
