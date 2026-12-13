@@ -10,14 +10,14 @@ description: Read, search, write, check, run, probe, lay out, picture, compare a
 | command | does | LabVIEW |
 |---|---|---|
 | `lv read X.vi [--outline] [--under UID] [-o F.xml]` | VI as text. A big VI prints its outline, read the parts with `--under`. `lv read X.ctl` prints the type of a typedef | no |
-| `lv grep PATTERN [DIR\|FILE...] [--files]` | the lines that match in every VI and `.ctl` of the project, with their uids. The first run on a project reads each file (about 20 s for 800), after that 0.1 s | no |
+| `lv grep PATTERN [DIR\|FILE...] [--files]` | the lines that match in every VI and `.ctl` of the project, with their uids. Case does not matter. The first run on a project reads each file (about 20 s for 800), after that 0.1 s | no |
 | `lv write F.xml X.vi [--replace]` | text to VI, only if LabVIEW accepts it and no caller breaks. Several pairs in one call are faster | yes |
 | `lv check X.vi\|DIR` | would it run, and if not, LabVIEW's Error List | yes |
 | `lv run X.vi "gain=2.5" "names=[\"a\"]" [--seconds N]` | set controls, run, print indicators, charts and graphs as JSON. After N s (30) it reads, then aborts | yes |
 | `lv run ... --probe UID[.OUTPUT]` | also every value that passed on that wire (repeat for more wires). The VI itself is not changed | yes |
 | `lv run ... --png F.png`, `--data F.json` | picture of the panel after the run, all values uncut | yes |
 | `lv see X.vi [--diagram] [-o F.png]` | picture of the panel or diagram, as LabVIEW draws it. Read the PNG | yes |
-| `lv see X.vi --under UID[,UID...] [--mark UID[,UID...]] [-o F.png]` | picture of the piece that holds these objects: a structure, one case or event frame even when it is hidden, a node and what is around it. `--mark` draws a red box around each object named | yes |
+| `lv see X.vi --under UID[,UID...] [--mark UID[,UID...]] [-o F.png]` | picture of the piece that holds these objects: a structure, one case or event frame even when it is hidden, a node and what is around it. `--mark` draws a red box by hand around each object named | yes |
 | `lv see X.vi --changed [--since REV] [-o F.png]` | picture of what your edit changed: the piece with everything that is new or different since the last commit, each in a red box | yes |
 | `lv layout X.vi ["OP ..." ...] [-o F.png]` | where every object and wire is; with operations, move things and make room. The code stays the same | yes |
 | `lv refresh X.vi\|DIR [--discard]`, `lv refresh --cache` | reload VIs in the open LabVIEW after git or another tool changed them; clear the compiled code | open |
@@ -36,7 +36,9 @@ lv write edit.xml "TeleOp Default.vi" --replace   2 to 3 s for constants and com
 lv see "TeleOp Default.vi" --changed -o change.png
 ```
 
-Then delete `edit.xml`, look at the picture, and put it in your answer.
+Then delete `edit.xml`, look at the picture, and put it in your answer. For a new control or indicator add `lv see X.vi -o panel.png`, the front panel.
+
+New code that the user wants at a certain place takes the same four commands. Put `below="UID"` or `near="UID"` on one new element: `<Node _name="Equal?" uid="2002" below="61" .../>` goes under loop 61, and the new elements wired to it go with it. Nothing that was on the diagram moves.
 
 A comment is `<FreeLabel comment="text"/>`, with `\0A` for a new line. Give a new one `near="UID"` and leave its uid out: it goes to the nearest free spot beside that object, in the same loop or frame. `lv write` prints the uid it got and where it is, in the pixels of `lv layout`. Without `near` it goes above the code, or in the structure it stands in, at the first free spot. `near` takes a node, a constant, a terminal or a structure, not a tunnel.
 
@@ -45,7 +47,10 @@ A comment is `<FreeLabel comment="text"/>`, with `\0A` for a new line. Give a ne
 1. `lv read X.vi -o X.xml`, change the text, `lv write X.xml X.vi --replace`.
 2. `lv run` it with inputs you know the answer to. "LabVIEW accepts it" only says that it compiles.
 
-- Objects keep their place and wires their corners. What is new goes beside what it is wired to, and the code right of it moves over when there is no room. The output says how many objects stayed. Look at it with `lv see X.vi --diagram`.
+- **Nothing that was on the diagram moves or changes size**, and wires keep their corners. The output says so: "58 objects where they were, 3 new, 54 wires as they were". What is new goes to the nearest free spot beside what it is wired to.
+- **Say where new code goes when the user did.** `below="UID"` puts a new element under that object, `near="UID"` at the free spot under or above it, then beside it. The uid is that of an object in the same loop, frame or top level as the new element. New elements wired to it follow it, so one `below` or `near` places a group. They are not kept in the VI.
+- A structure with no free spot inside grows to the right or down for the new code, and a `note:` says so. What is beside it stays, so it can lie under the structure now: move it with `lv layout`.
+- When the old layout cannot be kept, the write stops and writes nothing. `lv write --relayout` then lays the whole diagram out anew, which moves everything the user drew: ask first.
 - Nodes, structures, constants and controls keep their uid when a VI is rebuilt. Tunnels, shift registers and Feedback Nodes get new ones: read the VI again before the next edit or a `--probe` on one of those. So does a control or constant whose typedef link LabVIEW had to put back. A new element needs a uid that is not in the text yet.
 - Change only constants and comments (new ones, new words, removed ones) and nothing else in the file is touched: the output says "in place, layout kept". Any other edit rebuilds the diagram, which takes longer, since each caller is checked too. In a rebuild the icon, VI properties, colours, decorations, tab controls, labels, typedef links and the look of each control stay. So do wire labels, the case or frame on show, the look of comments, and the polymorphic selector of a call whose instance is unchanged. So do the arrow from a comment to an object or a wire, as long as that is still there, pictures and lines on the diagram, and where the diagram is scrolled to. In the text `about="UID"` on a `FreeLabel` names the object its arrow points to; you cannot draw a new arrow. A control or constant whose type changes gets the standard look.
 - `lv write` prints a `note:` for everything it had to leave out. Pass it on.
@@ -60,7 +65,7 @@ A comment is `<FreeLabel comment="text"/>`, with `\0A` for a new line. Give a ne
 Do not describe a diagram when you can show it. LabVIEW does not have to be open, and the VI is not changed.
 
 - **Show the piece, not the whole diagram.** After an edit that is `lv see X.vi --changed`. For code you explain, take the uids from `lv read` and run `lv see X.vi --under UID[,UID...]`. `--diagram` is for a question about the diagram as a whole.
-- **Mark what you talk about.** `--mark UID[,UID...]` draws a red box around each object. Use it when the object is small in the picture (a constant, a short comment, one node among many) or when the picture has more than about ten objects. `--changed` marks by itself.
+- **Mark what you talk about.** `--mark UID[,UID...]` draws a red box around each object, as a pen would. Use it when the object is small in the picture (a constant, a short comment, one node among many) or when the picture has more than about ten objects. `--changed` marks by itself.
 - **A big picture hides a small change.** When the picture is over about 1400 px on a side, the tool prints a note. Then take one picture per object, `lv see X.vi --under UID --mark UID`, and show those instead of the big one, or next to it.
 - **Look at each picture before you send it.** The change must be in it, and a person must find it in two seconds. If not, crop closer or mark it. Under each picture say what the red box is around.
 - Objects in different frames of one Case Structure cannot be in one picture. The tool names those it left out, take a picture of each.

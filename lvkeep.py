@@ -2,8 +2,9 @@
 
 The composer gives every object a place of its own. `Keep(old_vi)` is called once it has done so and puts back what the
 old VI knows: nodes, constants, terminals, structures, tunnels and panel controls that are still in the text go where
-they were. New objects go beside what they are wired to. Where there is no room, what lies right of them moves right and
-the structures around them grow, as Ctrl+drag does by hand. Wires whose two ends are old keep their corners.
+they were, and nothing moves them: a structure keeps its size too. New objects go where the text says (near="UID",
+below="UID"), else beside what they are wired to, at the nearest spot that is free. Only a structure with no free spot
+for new code grows, to the right and down, and what is beside it stays. Wires whose two ends are old keep their corners.
 
 What the text does not hold stays as it was too: the look of controls, constants and labels, typedefs, decorations, pictures, the
 pages of a tab control, the icon, the window and the VI properties.
@@ -54,6 +55,9 @@ def hits(a, b, gap=0):
     return a[0] < b[2] + gap and b[0] < a[2] + gap and a[1] < b[3] + gap and b[1] < a[3] + gap
 
 
+AUTO_GROW = 0x10000000                                        # in a structure's objFlags
+
+
 class Heap:
     """Lookups in a block diagram heap that the old and the new VI both need."""
 
@@ -100,7 +104,9 @@ class Heap:
 
 
 class Keep:
-    def __init__(self, vi):
+    def __init__(self, vi, wishes=None):
+        """`wishes` says where new objects go: {uid: ("near" or "below", uid of the object to go by)}."""
+        self.wishes = wishes or {}
         import vi2aixml
         with tempfile.TemporaryDirectory() as tmp:
             r = vi2aixml.Reader(lvheap.extract(str(vi), tmp), vi_path=str(vi))
@@ -140,7 +146,8 @@ class Keep:
         self.text = {e.get("uid"): e for e in root.iter() if e.get("uid")}
         self.owner = {t: o[0].get("uid") for t, o in r.term_owner.items() if isinstance(o, tuple)}
         self.terminal = {u: t for t, u in self.owner.items() if self.heap.full.get(t) is not None and self.heap.full[t].get("class") == "fPTerm"}
-        self.kept = self.moved = self.new = 0
+        self.kept = self.new = 0
+        self.led, self.grew = {}, []                          # see beside() and structure()
 
     # ---- the old VI ----------------------------------------------------------------------------------------------
 
@@ -330,16 +337,18 @@ class Keep:
             a, b = self.heap.bd.find(tag), c.bd.find(tag)     # (and LabVIEW prints nothing at all with an arrow far outside it)
             if a is not None and b is not None:
                 b.text = a.text
-        total = self.kept + self.moved + self.new
         if n := sum(u not in self.same for ps in self.pictures.values() for u in ps):
             c.report.append(f"{n} pictures or lines on the diagram left off, with the code around them")
-        c.report.append(f"layout: {self.kept} of {total} objects where they were, {self.moved} moved to make room, {self.new} new")
+        if self.grew:
+            c.report.append(f"no free spot for the new code in {', '.join('#' + u for u in self.grew)}: it grew to the right or down, "
+                            "and what is beside it did not move")
+        c.report.append(f"layout: {self.kept} objects where they were, {self.new} new")
 
-    def diagram(self, d, origin):
-        """Place what diagram d holds. `origin` is where d starts in the old VI, None when it is all new.
+    def diagram(self, d, origin, fits=None):
+        """Place what diagram d holds. `origin` is where d starts in the old VI, None when it is all new. `fits` is how
+        far down and right new objects may reach before the structure of d has to grow.
         Returns the size its structure needs, as (bottom, right)."""
-        at, new, want = {}, [], {}
-        grown = []
+        at, new, old_ones = {}, [], set()
         for obj, el in d.placed:
             u = el.get("uid")
             old = self.old_place(u)
@@ -362,25 +371,10 @@ class Keep:
                 l = r - w                                     # a wire leaves on the right
             if el.tag in ("Control", "Indicator") or el.tag == "Constant" and abs(b - t - h) < 5:
                 t += (b - t - h) // 2                         # an icon became a compact terminal
-            at[id(obj)] = [obj, el, t, l, h, w]
-            want[id(obj)] = (t, l)
-            if el.tag not in SOURCES and (h > b - t + 4 or w > r - l + 4):
-                grown.append((id(obj), (t, l, b, r)))
+            at[id(obj)] = [obj, el, t, l, h, w]               # an old object that is bigger now grows over what is beside it
+            old_ones.add(id(obj))
         box = lambda i: (at[i][2], at[i][3], at[i][2] + at[i][4], at[i][3] + at[i][5])
         pictures = self.hang(d)                               # code may lie on them, so they are in nothing's way
-
-        def push(x=None, y=None, by=0, but=()):
-            for i, a in (*at.items(), *pictures.items()):
-                if i not in but and (a[3] >= x if x is not None else a[2] >= y):
-                    a[3 if x is not None else 2] += by
-
-        for i, was in grown:
-            by_x, by_y = at[i][5] - (was[3] - was[1]), at[i][4] - (was[2] - was[0])
-            shift = at[i][2] - was[0], at[i][3] - was[1]      # an earlier push moved it
-            if by_x > 0 and any(j != i and hits(box(i), box(j), 4) and box(j)[1] >= was[3] + shift[1] - 8 for j in at):
-                push(x=was[3] + shift[1] - 8, by=by_x, but=(i,))
-            if by_y > 0 and any(j != i and hits(box(i), box(j), 4) and box(j)[0] >= was[2] + shift[0] - 8 for j in at):
-                push(y=was[2] + shift[0] - 8, by=by_y, but=(i,))
 
         if not at and new:                                    # nothing old in here: the composer's own places will do
             self.new += len(new)
@@ -389,21 +383,19 @@ class Keep:
                 self.move(obj, el, t, l, h, w)
             return self.needs([(*rect(o)[:2], h, w) for o, _, h, w in new])
 
-        new.sort(key=lambda n: (n[1].tag == "FreeLabel", n[1].tag == "Constant", rect(n[0])[1]))
+        # what the text gives a place goes first: what is wired to it follows it
+        new.sort(key=lambda n: (n[1].get("uid") not in self.wishes, n[1].tag == "FreeLabel", n[1].tag == "Constant", rect(n[0])[1]))
         for obj, el, h, w in new:
-            self.beside(d, obj, el, h, w, at, box, push)
+            self.beside(d, obj, el, h, w, at, box, fits)
         for p, _, t, l, h, w in pictures.values():
             put(p, (t, l, t + h, l + w))
         for i, (obj, el, t, l, h, w) in at.items():
             self.move(obj, el, t, l, h, w)
-            if i in want:
+            if i in old_ones:
                 self.caption(obj, el)
-            if i not in want:
-                self.new += 1
-            elif want[i] == (t, l):
                 self.kept += 1
             else:
-                self.moved += 1
+                self.new += 1
         return self.needs([a[2:] for a in at.values()])
 
     def hang(self, d):
@@ -465,12 +457,15 @@ class Keep:
         g = self.now.geo.rect(self.c.ends[key][0]) if key in self.c.ends else None
         return self.c.hotpoints.of(*g) if g else None
 
-    def beside(self, d, obj, el, h, w, at, box, push):
-        """Find a place for a new object: right of what feeds it, left of what it feeds, level with the wire."""
+    def beside(self, d, obj, el, h, w, at, box, fits):
+        """Find a place for a new object, and move nothing for it. It wants to be where its near= or below= says (near:
+        under or above that object before beside it, where its wires run), else right of what feeds it or left of what
+        it feeds, level with the wire. A new object wired to one that the text
+        gave a place goes beside that one, so one near= or below= places a whole group. From there it takes the nearest
+        spot that is free, inside `fits` when there is one."""
         held = {a[1].get("uid"): i for i, a in at.items()}
 
-        def holder(e):
-            u = e.get("uid")
+        def holder(u):
             while u is not None and u not in held:
                 up = self.c._by_uid.get(u)
                 u = up.get("uid_parent") if up is not None else None
@@ -484,7 +479,7 @@ class Keep:
             return u is not None
 
         top, left = rect(obj)[:2]
-        feeds, fed, level = [], [], None
+        ties = []                                             # (the object at the other end, it is the source, the level it asks for)
         for src, sinks in self.nets:
             ends = [src, *sinks]
             if any(k not in self.c.ends or self.c.ends[k][1] is not d for _, k in ends):
@@ -492,32 +487,49 @@ class Keep:
             own = next((k for e, k in ends if mine(e)), None)
             if own is None:
                 continue
-            for e, k in ends:
-                i = None if mine(e) else holder(e)
-                side = fed if (e, k) == src else feeds
-                if i is not None:
-                    side.append(i)
-                a, b = self.term_at(own), None if mine(e) else self.level_of(k, i, at)
-                if level is None and a and b is not None:
-                    level = b - (a[0] - top)
+            for e, k in (sinks if mine(src[0]) else [src]):   # the other ends of a wire that feeds it are not its business
+                if mine(e):
+                    continue
+                i = holder(e.get("uid"))
+                a, b = self.term_at(own), self.level_of(k, i, at)
+                ties.append((i, (e, k) == src, b - (a[0] - top) if a and b is not None else None))
+        wish = self.wishes.get(el.get("uid"))
+        to = holder(wish[1]) if wish else None
+        if lead := [t for t in ties if t[0] in self.led and (not wish or self.led[t[0]] == wish)]:
+            ties, to = lead, None
+            self.led[id(obj)] = self.led[lead[0][0]]
+        fed, feeds = ([i for i, source, _ in ties if i is not None and source is side] for side in (True, False))
+        level = next((y for _, _, y in ties if y is not None), None)
         first = min((a[3] for a in at.values()), default=EDGE)
-        if fed:
-            x = max(box(i)[3] for i in fed) + GAP
-            after = [i for i in feeds if box(i)[1] >= max(box(j)[1] for j in fed) and i not in fed]
-            if after and (need := x + w + GAP - min(box(i)[1] for i in after)) > 0:
-                push(x=min(box(i)[1] for i in after), by=need, but=fed)
+        under = max((box(i)[2] for i in at), default=top) + GAP
+        far = lambda p: abs(p[0] - y) + abs(p[1] - x)
+        if to is not None:
+            self.led[id(obj)] = wish
+            t, l, b, r = box(to)
+            if wish[0] == "below":
+                y, x = b + GAP, l
+                far = lambda p: abs(p[0] - y) + abs(p[1] - x) + (p[0] < b) * 32768
+            else:
+                y, x = b + 8, l
+
+                def far(p):                                   # the gap to the object, then how far out of line with it.
+                    dy, dx = max(t - p[0] - h, p[0] - b, 0), max(l - p[1] - w, p[1] - r, 0)   # Its wires run in its own rows,
+                    return dy + dx + (abs(p[1] - l) if dx == 0 else abs(p[0] - t)) / 2 + (dy == 0) * GAP   # so under or above it first
+        elif fed:
+            y, x = level, max(box(i)[3] for i in fed) + GAP
         elif feeds:
-            x = min(box(i)[1] for i in feeds) - GAP - w
-            if x < min(first, EDGE) and d is not self.c.root:
-                push(x=-32768, by=EDGE - x)
-                x = EDGE
-        else:
-            x, level = max(first, EDGE), max((box(i)[2] for i in at), default=top) + GAP
-        y = level if level is not None else max((box(i)[2] for i in at), default=top) + GAP
+            y, x = level, min(box(i)[1] for i in feeds) - GAP - w
+        else:                                                 # with room at its left for a new source that comes after it
+            y, x = under, max(first, EDGE) + (GAP + 40) * any(i is None and source for i, source, _ in ties)
+        y = under if y is None else y
         floor = EDGE if d is not self.c.root else -32768
-        tries = [y] + [t for i in at for t in (box(i)[2] + 8, box(i)[0] - 8 - h)]
-        y = next(t for t in sorted(tries, key=lambda t: abs(t - y))
-                 if t >= floor and not any(hits((t, x, t + h, x + w), box(i), 6) for i in at))
+        others = [box(i) for i in at]
+        ys = sorted({y, *(v for q in others for v in (q[2] + 8, q[0] - 8 - h))}, key=lambda v: abs(v - y))[:40]
+        xs = sorted({x, l if to is not None else x, *(v for q in others for v in (q[3] + GAP, q[1] - GAP - w))}, key=lambda v: abs(v - x))[:40]
+        inside = lambda p: not fits or p[0] + h <= fits[0] and p[1] + w <= fits[1]
+        spots = sorted(((a, b) for a in ys for b in xs if a >= floor and b >= floor), key=lambda p: (not inside(p), far(p)))
+        y, x = next((p for p in spots if not any(hits((p[0], p[1], p[0] + h, p[1] + w), q, 6) for q in others)),
+                    (under, max(first, EDGE)))
         at[id(obj)] = [obj, el, y, x, h, w]
 
     def level_of(self, key, i, at):
@@ -565,8 +577,9 @@ class Keep:
         for (f, d, _), b in zip(fs, before):
             q = rect(b)
             self.restore(f, b)
-            bottom, right = self.diagram(d, (old[0] + q[0], old[1] + q[1]))
-            size.append((self.room(b, bottom, 2), self.room(b, right, 3)))
+            (low, tall), (far, wide) = self.room(b, 2), self.room(b, 3)
+            bottom, right = self.diagram(d, (old[0] + q[0], old[1] + q[1]), (low, far))
+            size.append((tall(bottom), wide(right)))
         tall, grown = max(h for h, _ in size), 0
         for (f, d, _), b, (_, w) in zip(fs, before, size):
             q = rect(b)
@@ -621,10 +634,13 @@ class Keep:
             if places:                                        # put around old code: it stays where it was
                 h = w = 0
                 old = (*origin, *origin)
-        sizes = [self.diagram(d, origin) for d in ds]
+        (low, tall), (far, wide) = (self.room(was, 2), self.room(was, 3)) if same else ((None, None), (None, None))
+        sizes = [self.diagram(d, origin, (low, far) if same else None) for d in ds]
         bottom, right = max(b for b, _ in sizes), max(r for _, r in sizes)
         if same:
-            h2, w2 = self.room(was, bottom, 2), self.room(was, right, 3)
+            h2, w2 = tall(bottom), wide(right)
+            if (h2, w2) != (h, w):
+                self.grew.append(el.get("uid"))
         else:
             h2, w2 = max(h, bottom + EDGE, self.border(s)), max(w, right + EDGE, 60)
         self.resize(s, h2, w2)
@@ -635,18 +651,26 @@ class Keep:
         low = [rect(d, "termBounds")[2] for d in self.dcos(s)] + [rect(n)[2] for p in self.pairs.get(s.get("uid"), ()) for n in p]
         return max(low, default=0) + EDGE
 
-    def room(self, s, need, k):
-        """The height (2) or width (3) for an old structure whose contents now reach `need`. The margin may stay as
-        tight as it was drawn."""
+    def room(self, s, k):
+        """For the height (2) or width (3) of an old structure: (how far its contents may reach before it has to grow,
+        the size for contents that reach `need`). It keeps its size while new code fits in it, and also when its old
+        code stuck out of it already and nothing reaches further. One that grows gets the margin it was drawn with,
+        12 px at most."""
         ds = list(s.find("diagramList"))
         reach = max((rect(self.heap.full[u])[k] for u, (d, _) in self.heap.home.items() if d in ds
                      and self.heap.full[u].find("bounds") is not None and self.heap.full[u].get("class") != "sRN"), default=0)
         size = lvheap.size_of(s)[k - 2]
-        return max(size, need + min(EDGE, max(size - reach, 0)))
+        margin = min(EDGE, max(size - reach, 0))
+        limit = max(reach, size - margin)
+        return limit, lambda need: size if need <= limit else need + margin
 
     def restore(self, s, was):
-        """A structure's own box and terminals as they were."""
+        """A structure's own box and terminals as they were, and whether it grows by itself: with Auto Grow on, LabVIEW
+        makes a structure bigger when it loads one whose code sticks out, and pushes away what is beside it."""
         put(s, rect(was))
+        ours, theirs = s.find("objFlags"), was.find("objFlags")
+        if ours is not None and theirs is not None:
+            ours.text = str(int(ours.text) & ~AUTO_GROW | int(theirs.text) & AUTO_GROW)
         if was.find("contRect") is not None and s.find("contRect") is not None:
             put(s, rect(was, "contRect"), "contRect")
         old = self.heap.fixed(was)

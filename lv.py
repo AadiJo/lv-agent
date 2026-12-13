@@ -2,11 +2,13 @@
 
   lv read  X.vi|X.ctl... [--outline] [--under UID] [-o FILE]
                                                          VI -> compact AIXML; a .ctl -> its type
-  lv write X.xml X.vi [Y.xml Y.vi ...] [--replace] [--no-check]
-                                                         text -> VI. A new one is laid out, an old one keeps its
-                                                         layout and look; notes tell what is left out or overlaps.
-                                                         Constants and comments go in without a rebuild; a new
-                                                         <FreeLabel comment=".." near="UID"/> lands beside that object
+  lv write X.xml X.vi [Y.xml Y.vi ...] [--replace] [--no-check] [--relayout]
+                                                         text -> VI. A new one is laid out. In an old one nothing
+                                                         that is there moves; new code goes to the nearest free spot
+                                                         beside what it is wired to, or where it says: near="UID" or
+                                                         below="UID" on one new element places it and what is wired
+                                                         to it. Constants and comments go in without a rebuild.
+                                                         Notes tell what is left out, overlaps, or had to grow
   lv check X.vi|DIR...                                   does LabVIEW accept it, and if not, why
   lv run   X.vi ["control=json" ...] [--seconds N] [--probe UID[.TERMINAL]]... [--png FILE] [--data FILE]
                                                          run it, print indicators, charts and probes as JSON;
@@ -14,7 +16,7 @@
   lv see   X.vi [--diagram | --under UID[,UID...] | --changed [--since REV]] [--mark UID[,UID...]] [-o FILE.png]
                                                          picture of the front panel, of the diagram, or of the piece
                                                          that holds these objects: a structure, a frame (shown even
-                                                         when hidden), a node. --mark draws a red box around objects,
+                                                         when hidden), a node. --mark draws a red box around objects by hand,
                                                          --changed shows and marks what is new since the last commit
   lv layout X.vi ["OP ..." ...] [-o FILE.png]            where each object and wire is, and what overlaps; or change it:
                                                          "space X,Y DX,DY"   Ctrl+drag, negative closes a gap
@@ -109,19 +111,22 @@ def read_full(vi):
         return out.read_text(encoding="utf8") if out.exists() else so
 
 
-def compose(full_xml, vi, old=None):
-    """Build the VI, laid out like the VI `old` where one is given. Returns (how it was laid out, what the composer
-    had to leave out)."""
+def compose(full_xml, vi, old=None, wishes=None, relayout=False):
+    """Build the VI, laid out like the VI `old` where one is given, with the new objects where `wishes` say (see
+    lvkeep.Keep). Returns (how it was laid out, what the composer had to leave out). When the old layout cannot be
+    kept, the whole diagram is laid out anew only with `relayout`: that moves everything someone drew."""
     import aixml2vi
+    why = None
     if old:
         try:
-            aixml2vi.Composer.keep = lvkeep.Keep(old)
+            aixml2vi.Composer.keep = lvkeep.Keep(old, wishes)
             return compose(full_xml, vi)
-        except Exception as e:                                # the layout is a nicety, the code is not
+        except Exception as e:
             if "UNSUPPORTED" in str(e):
                 raise
             if os.environ.get("LV_DEBUG"):
                 traceback.print_exc()
+            why = e
         finally:
             aixml2vi.Composer.keep = None
     aixml2vi.Composer.reserved = {int(u) for u in re.findall(r'\buid="(\d+)"', full_xml)}
@@ -133,9 +138,13 @@ def compose(full_xml, vi, old=None):
         lines = [l for l in se.splitlines() if l.strip()]
         why = [l for l in lines if "UNSUPPORTED" in l] or lines[-4:] or ["unknown reason"]
         raise Fail("cannot compose: " + "\n".join(why))
+    if why and not relayout:                                  # the text is fine, it is the old layout that did not go in
+        _drop(vi)
+        raise Fail(f"cannot keep the layout of the old diagram ({type(why).__name__}: {str(why).strip()[:300]}), nothing written.\n"
+                   "  lv write --relayout lays the whole diagram out anew: everything on it moves.")
     _new_size(vi)
     kept = [l.split(": ", 1)[1] for l in so.splitlines() if l.startswith("layout: ")]
-    return ", ".join(kept) or "auto layout", [l for l in so.splitlines() if re.search(r"not composed|skipped comment|left off", l)]
+    return ", ".join(kept) or "auto layout", [l for l in so.splitlines() if re.search(r"not composed|skipped comment|left off|no free spot", l)]
 
 
 def _new_size(vi):
@@ -312,12 +321,13 @@ class LabVIEW_:
 
     def geometry(self, vi, uids, place=None):
         """uid -> (x, y, width, height, joints). `place` is the project that holds the copy to ask, else the VI as it is
-        on its own."""
+        on its own. An object that LabVIEW does not have under that uid is at 0,0 and has no size."""
         helper = _helper("geometry")
 
         def go(app):
-            got = _ask(place or app, helper, {"path": str(vi), "uids": uids}, "position", "size", "joints")
-            return {u: (*p, *s, [int(n) for n in re.findall(r"<Val>(-?\d+)</Val>", j)]) for u, p, s, j in zip(uids, *got)}
+            got = _ask(place or app, helper, {"path": str(vi), "uids": uids}, "position", "size", "joints", "error")
+            return {u: (*p, *s, [int(n) for n in re.findall(r"<Val>(-?\d+)</Val>", j)]) if not e[0] else (0, 0, 0, 0, [])
+                    for u, p, s, j, e in zip(uids, *got)}
         return self.call(go)
 
     def arrange(self, vi, steps):
@@ -864,7 +874,24 @@ def patch_constants(vi, changed, new_xml, out):
     return all(values.get(c.get("uid")) == full[c.get("uid")].get("value") for c in changed)
 
 
-NEAR = re.compile(r'(<FreeLabel\b[^>]*?)\s+near="[^"]*"')
+TAG = re.compile(r'<(\w+)((?:\s+[\w:.-]+="[^"]*")*)\s*/?>')
+WISH = re.compile(r'\s+(near|below)="([^"]*)"')
+
+
+def _wishes(text, have, comments=False):
+    """Take near="UID" and below="UID" off the elements that are not comments, or with `comments` off the comments:
+    (the text, {uid: (which, UID)} for those of them that the old VI, which has the uids `have`, does not hold).
+    One on an object that is there already says nothing: lv layout moves those."""
+    found = {}
+
+    def tag(m):
+        if (m[1] == "FreeLabel") != comments or not (wish := WISH.search(m[2])):
+            return m[0]
+        uid = re.search(r'\buid="([^"]*)"', m[2])
+        if uid and uid[1] not in have:
+            found[uid[1]] = wish[1], wish[2]
+        return m[0].replace(m[2], WISH.sub("", m[2]))
+    return TAG.sub(tag, text), found
 
 
 def _numbered(text):
@@ -931,10 +958,12 @@ def _spots(lv, vi, added):
     for el in added:
         if not (el.get("comment") or "").strip():
             raise Fail("a FreeLabel needs a comment=")
-        near, parent, anchor, note = el.get("near"), heap.full.get(el.get("uid_parent")), None, None
+        below = el.get("below")
+        near, parent, anchor, note = el.get("near") or below, heap.full.get(el.get("uid_parent")), None, None
         if near:
             if known(near) is None or heap.home.get(known(near).get("uid"), (None,))[0] is None:
-                raise Fail(f'near="{near}": no element {near} on the diagram. Take the uid from lv read.')
+                raise Fail(f'near="{near}": no element {near} on the diagram. Take the uid from lv read. '
+                           "A comment beside code that is new too goes in the same write without a near=, then lv layout moves it.")
             d = heap.home[known(near).get("uid")][0].get("uid")
             anchor = thing(d, near)
             if not anchor:
@@ -969,7 +998,7 @@ def _spots(lv, vi, added):
 
                 def far(p):                                   # the gap to the object, then how far out of line with it
                     dy, dx = max(t - p[0] - h, p[0] - b, 0), max(l - p[1] - w, p[1] - r, 0)
-                    return dy + dx + (abs(p[1] - l) if dx == 0 else abs(p[0] - t)) / 2 + (p[0] > t)
+                    return dy + dx + (abs(p[1] - l) if dx == 0 else abs(p[0] - t)) / 2 + (p[0] > t) + (32768 if below and p[0] < b else 0)
                 spots = sorted(((y, x) for y in ys for x in xs if inside(y, x) and not lvkeep.hits((y, x, y + h, x + w), anchor, 8)), key=far)
                 spot = next((p for p in spots if free(*p)), None)
                 if not spots and d in holder and thing(heap.home[holder[d]][0].get("uid"), holder[d]):
@@ -1110,6 +1139,56 @@ def _relink(lv, wanted, draft):
             for (e, ctl, _), (failed, code, source) in zip(jobs, got) if failed], {e.get("uid") for e, _, _ in jobs}
 
 
+def _settle(lv, draft):
+    """LabVIEW makes each call of a malleable VI (.vim) anew when it loads a diagram that was rebuilt, and gives it a
+    uid of its own: the file and LabVIEW then know the call by different numbers, so lv layout finds no such object and
+    LabVIEW's next save changes the text. Here LabVIEW saves the draft once, and the calls get the uids of the text
+    back, in the heap and in the link table that names them. Returns the file to go on with: the draft as it was when
+    that does not come out as the same code."""
+    import lvheap
+    import worker
+    lvheap.run_pylabview = worker._inproc_pylabview
+    saved = draft.with_name(draft.name.replace(".lv-draft", ".lv-draft2"))
+    shutil.copyfile(draft, saved)
+    try:
+        lv.arrange(saved, [])
+        a, b = (list(ET.fromstring(lvtext.PI.sub("", read_full(f))).iter()) for f in (draft, saved))
+        back = {y.get("uid"): x.get("uid") for x, y in zip(a, b) if x.get("uid") != y.get("uid")}
+        if len(a) != len(b) or not back or not all((u or "").isdigit() for pair in back.items() for u in pair):
+            return draft
+        with tempfile.TemporaryDirectory() as tmp:
+            main = Path(lvheap.extract(str(saved), tmp))
+            heap = main.with_name(main.stem + "_BDHb.xml")
+            text, links = heap.read_text(encoding="utf8"), main.read_text(encoding="utf8")
+            if any(f'uid="{u}"' in text for u in back.values()):
+                return draft
+            heap.write_text(re.sub(r'uid="(\d+)"', lambda m: f'uid="{back.get(m[1], m[1])}"', text), encoding="utf8")
+            start, end = links.index("<LIbd"), links.index("</LIbd>")
+            named = lambda m: f"<Offset>0x{int(back.get(str(int(m[1], 16)), int(m[1], 16))):04X}</Offset>"
+            main.write_text(links[:start] + re.sub(r"<Offset>0x([0-9A-Fa-f]+)</Offset>", named, links[start:end]) + links[end:], encoding="utf8")
+            lvheap.rebuild(str(main), str(saved))
+        _new_size(saved)
+        if _code(saved) == _code(draft) and not lv.errors(saved):
+            _drop(draft)
+            draft, saved = saved, draft
+    except (Fail, RuntimeError, ValueError, OSError):         # the draft is good as it is, only its uids are not LabVIEW's
+        if os.environ.get("LV_DEBUG"):
+            traceback.print_exc()
+    finally:
+        _drop(saved)
+    return draft
+
+
+def _leftovers(v):
+    """Clear away what a write of this VI left beside it when it was stopped halfway: its working copies, and the VI
+    itself put back when the stop came in the middle of the swap."""
+    old = v.with_name(f"{v.stem}.lv-old")
+    if old.exists() and not v.exists():
+        os.replace(old, v)
+    for end in ("lv-old", "lv-draft.vi", "lv-draft2.vi", "lv-draft3.vi", "lv-live.vi", "lv-pinned.vi"):
+        _drop(v.with_name(f"{v.stem}.{end}"))
+
+
 def _lost(wanted, draft, relinked=()):
     """Objects and wires of the text that the file does not have."""
     import lvmerge
@@ -1162,7 +1241,8 @@ def _put(lv, draft, v):
     found = lv.in_memory([v], state=False) if lv and lv.before else []
     if found:
         lv.pin(draft, found)
-    os.replace(draft, v)
+    _new_size(draft)                                          # LabVIEW saved it: without this the next read of a second
+    os.replace(draft, v)                                      # change within 10 s shows the first one
     if found:
         lv.reload(found)
         lv.call(lambda app: _open(app, v).ExecState and None)  # compiled now, else it has unsaved changes when the user opens it
@@ -1170,7 +1250,7 @@ def _put(lv, draft, v):
 
 def cmd_write(paths, opt):
     if len(paths) % 2 or not paths:
-        raise Fail("usage: lv write X.xml X.vi [Y.xml Y.vi ...] [--replace] [--no-check]")
+        raise Fail("usage: lv write X.xml X.vi [Y.xml Y.vi ...] [--replace] [--no-check] [--relayout]")
     pairs = [(win(x), win(v)) for x, v in zip(paths[::2], paths[1::2])]
     for x, v in pairs:
         if v.exists() and not opt.get("--replace"):
@@ -1181,13 +1261,20 @@ def cmd_write(paths, opt):
             t = time.perf_counter()
             draft = v.with_name(f"{v.stem}.lv-draft.vi")
             try:
-                asked = from_compact(x.read_text(encoding="utf8"), v)
-                new = _numbered(NEAR.sub(r"\1", asked))       # near= is for a comment that goes in without a rebuild
-                how, swap, notes = "new", False, []
+                _leftovers(v)
+                old = read_full(v) if v.exists() else ""
+                have = set(re.findall(r'\buid="(\d+)"', old))
+                # near= and below= stay on the comments for now: those can go in without a rebuild
+                asked, wishes = _wishes(from_compact(x.read_text(encoding="utf8"), v), have)
+                new, more = _wishes(_numbered(asked), have, comments=True)
+                wishes |= more
+                for u, (which, to) in wishes.items():
+                    if not re.search(rf'\buid="{re.escape(to)}"', new) or to == u:
+                        raise Fail(f'{which}="{to}" on element {u}: no element {to} in the text. Take the uid from lv read.')
+                how, swap, notes, done = "new", False, [], None
                 if v.exists():
                     if lv:
                         lv.busy(v)
-                    old = read_full(v)
                     edit = _only_comments(old, asked)
                     if edit and not any(edit):
                         print(f"{v.name}: no change")
@@ -1200,9 +1287,11 @@ def cmd_write(paths, opt):
                         how, swap = "diagram rebuilt", True
                         if not lvtext.PI.search(new):
                             new = _trailers(old, new)
-                if not draft.exists():
-                    laid, notes = compose(new, draft, v if swap else None)
+                if not done:
+                    laid, notes = compose(new, draft, v if swap else None, wishes, opt.get("--relayout"))
                     unlinked, relinked = _relink(lv, new, draft)
+                    if lv and swap and re.search(r'<Call\b[^>]*\btarget="[^"]*\.vim"', new):
+                        draft = _settle(lv, draft)
                     notes += unlinked + _lost(new, draft, relinked)
                     how += f", {laid}" if swap else ""
                 state = "NOT checked in LabVIEW"
@@ -1561,15 +1650,38 @@ def cmd_see(paths, opt):
     print(to)
 
 
+def _sketch(im, boxes, colour=(224, 49, 49), big=4):
+    """Draw a box around each of `boxes` (a name, left, top, right, bottom) as Excalidraw draws one by hand: each side
+    is two strokes that bow a little and miss the corners a little (the line of rough.js). The name decides the
+    strokes, so the same picture comes out each time. Drawn `big` times the size and scaled down, for smooth lines."""
+    import random
+    from PIL import Image, ImageDraw
+    ink = Image.new("L", (im.width * big, im.height * big), 0)
+    pen = ImageDraw.Draw(ink)
+    for name, l, t, r, b in boxes:
+        rnd = random.Random(name)
+        for (x1, y1), (x2, y2) in (((l, t), (r, t)), ((r, t), (r, b)), ((r, b), (l, b)), ((l, b), (l, t))):
+            dx, dy = x2 - x1, y2 - y1
+            for off in (min(2, (abs(dx) + abs(dy)) / 10), min(1, (abs(dx) + abs(dy)) / 20)):
+                j = lambda: rnd.uniform(-off, off)
+                d, bx, by = 0.2 + rnd.random() * 0.2, rnd.uniform(-1, 1) * dy / 100, rnd.uniform(-1, 1) * dx / 100
+                ends = [(x1 + j(), y1 + j()), (bx + x1 + dx * d + j(), by + y1 + dy * d + j()),
+                        (bx + x1 + 2 * dx * d + j(), by + y1 + 2 * dy * d + j()), (x2 + j(), y2 + j())]
+                curve = [tuple(big * sum(w * e[i] for w, e in zip(((1 - q) ** 3, 3 * q * (1 - q) ** 2, 3 * q * q * (1 - q), q ** 3), ends))
+                               for i in (0, 1)) for q in (n / 24 for n in range(25))]
+                pen.line(curve, fill=255, width=round(1.4 * big), joint="curve")
+    im.paste(colour, mask=ink.resize(im.size, Image.LANCZOS))
+
+
 def _see_piece(vi, uids, marks, to):
     """Picture a copy of the VI that has the wanted frames on show, cut out the piece that holds `uids` (all of it when
-    there are none) and draw a red box around each of `marks`."""
+    there are none) and draw a red box by hand around each of `marks`, see _sketch."""
     import lvlayout
-    from PIL import Image, ImageDraw, ImageOps
+    from PIL import Image, ImageOps
     copy = vi.with_name(f"{vi.stem}.lv-see.vi")
     try:
         shutil.copyfile(vi, copy)
-        found, hidden, drawn, wires, unprinted = lvlayout.show(copy, list(dict.fromkeys([*uids, *marks])))
+        found, hidden, drawn, unseen, wires, unprinted = lvlayout.show(copy, list(dict.fromkeys([*uids, *marks])))
         if unprinted:
             print(f"note: LabVIEW leaves these comments out of a printed picture: {', '.join('#' + u for u in unprinted)}. lv read shows their words.")
         if not found:
@@ -1582,17 +1694,17 @@ def _see_piece(vi, uids, marks, to):
             lv.call(lambda app: None)  # LabVIEW has let go of the copy
     finally:
         _drop(copy)
-    # the picture starts where the first object or wire does, a wire is drawn with 3 px around it
-    rim = 6 if marks else 0                                   # room for the box around an object at the edge
-    top = min([r[0] for r in drawn] + [y - 3 for j in joints for y in j[1::8]]) - rim
-    left = min([r[1] for r in drawn] + [x - 3 for j in joints for x in j[0::8]]) - rim
+    # the picture starts where the first object or wire does, a wire is drawn with 3 px around it. Comments that
+    # LabVIEW does not print take room in the picture of one VI and none in another: the picture's size tells which
+    rim = 10 if marks else 0                                  # room for the box around an object at the edge
+    wire = [(y - 3, x - 3, y + 3, x + 3) for j in joints for x, y in zip(j[0::8], j[1::8])]
     with Image.open(to) as im:
+        span = lambda rs, k: max(r[k + 2] for r in rs) - min(r[k] for r in rs)
+        base = min((drawn + wire, drawn + wire + unseen), key=lambda rs: abs(span(rs, 0) - im.height) + abs(span(rs, 1) - im.width))
+        top, left = min(r[0] for r in base) - rim, min(r[1] for r in base) - rim
         im = ImageOps.expand(im.convert("RGB"), rim, "white")
-        pen = ImageDraw.Draw(im)
-        for u in marks:
-            if u in found:
-                (t, l, b, r), _ = found[u]
-                pen.rectangle((l - left - 4, t - top - 4, r - left + 3, b - top + 3), outline=(255, 0, 0), width=2)
+        _sketch(im, [(u, found[u][0][1] - left - 6, found[u][0][0] - top - 6, found[u][0][3] - left + 5, found[u][0][2] - top + 5)
+                     for u in marks if u in found])
         # around a structure a little, around a small object enough to see what it is wired to
         edges = [(box, 12 if structure else 90) for u, (box, structure) in found.items() if u in uids]
         crop = (max(0, min(b[1] - e for b, e in edges) - left), max(0, min(b[0] - e for b, e in edges) - top),
@@ -1759,6 +1871,8 @@ def cmd__texts(args, opt):
 
 
 def cmd_grep(args, opt):
+    while args and re.fullmatch("-[inrE]+", args[0]):         # the habits of grep: all of these are how it works anyway
+        args = args[1:]
     if not args:
         raise Fail("usage: lv grep PATTERN [DIR|FILE...] [--files]")
     t = time.perf_counter()

@@ -1,4 +1,4 @@
-<VI _name="geometry.vi" description="Absolute position and size of each object, and the joints of those that are wires.">
+<VI _name="geometry.vi" description="Absolute position and size of each object, the joints of those that are wires, and the error for a uid that the VI does not have: its other values are then left over from the turn before.">
  <Control _name="path" type="path" uid="1" value=""/>
  <Control _name="uids" type="array{int32}" uid="2" value="[]"/>
  <Node _name="Open VI Reference" uid="3" inputs="vi path:1,error in (no error):" outputs="vi reference,error out"/>
@@ -16,8 +16,10 @@
   <Tunnel _id="Out1" uid="31" mode="index" in="21.Position"/>
   <Tunnel _id="Out2" uid="32" mode="index" in="21.Bounds"/>
   <Tunnel _id="Out3" uid="33" mode="index" in="24"/>
+  <Tunnel _id="Out4" uid="34" mode="index" in="20.error out"/>
  </Structure>
  <Indicator _name="position" type="array{cluster{int32.Left,int32.Top}}" uid="40" value="" in="31"/>
  <Indicator _name="size" type="array{cluster{int32.Width,int32.Height}}" uid="41" value="" in="32"/>
  <Indicator _name="joints" type="array{string}" uid="42" value="[]" in="33"/>
+ <Indicator _name="error" type="array{cluster{bool.status,int32.code,string.source}}" uid="43" value="" in="34"/>
 </VI>

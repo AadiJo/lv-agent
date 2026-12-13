@@ -329,7 +329,8 @@ def show(vi, uids):
     """Turn the case, sequence and event structures around the elements so that their frames are on show, in the file
     itself. Two elements in different frames of one structure cannot both show: the first one wins.
     Returns ({uid: (its rectangle, is it a structure)}, the uids that stay hidden, the rectangles of all that the
-    root diagram draws, its wires, the uids of comments that LabVIEW leaves out of a printed picture)."""
+    root diagram draws, the rectangles of the comments that a printed picture leaves out but can leave room for,
+    its wires, the uids of the asked comments that LabVIEW leaves out of a printed picture)."""
     s = scene(vi)
     with tempfile.TemporaryDirectory() as tmp:
         main = lvheap.extract(str(vi), tmp)
@@ -368,7 +369,7 @@ def show(vi, uids):
             tree.write(path, encoding="utf-8", xml_declaration=True)
             lvheap.rebuild(main, str(vi))
     wires = [int(w.get("uid")) for w in tree.getroot().findall("root/signalList/SL__arrayElement")]
-    return found, hidden, _drawn(heap, tree.getroot().find("root")), wires, unprinted
+    return found, hidden, *_drawn(heap, tree.getroot().find("root")), wires, unprinted
 
 
 def _box(r):
@@ -387,14 +388,20 @@ def _under(e, full):
 
 
 def _drawn(heap, root):
-    out = []
+    """The rectangles of all that a printed picture of the diagram shows, and those of the comments with swapped
+    corners: LabVIEW does not print these, but in some VIs it leaves room for them in the picture."""
+    out, unseen = [], []
 
     def go(e, y, x):
         e = heap.full.get(e.get("uid"), e)
         label = e.get("class") == "label"
         if e.find("bounds") is None or label and int(e.findtext("objFlags") or 0) & 8:
             return                                            # a hidden label
-        t, l, b, r = _box(lvkeep.rect(e)) if label else lvkeep.rect(e)
+        t, l, b, r = lvkeep.rect(e)
+        if label and (t, l, b, r) != _box((t, l, b, r)):
+            t, l, b, r = _box((t, l, b, r))
+            unseen.append((y + t, x + l, y + b, x + r))
+            return
         if e.get("class") != "sRN":
             y, x = y + t, x + l
             if e.get("class") not in ("attachment", "sequenceFrame"):  # LabVIEW leaves old numbers in these
@@ -410,4 +417,4 @@ def _drawn(heap, root):
     for name in ("zPlaneList", "nodeList"):
         for e in root.find(name) if root.find(name) is not None else ():
             go(e, 0, 0)
-    return out
+    return out, unseen

@@ -24,7 +24,7 @@ lv read  Drive.vi                      the VI as text
 lv write Drive.xml Drive.vi --replace  the text as a VI, saved only if LabVIEW accepts it
 lv check Robot\                        every VI that would not run, with LabVIEW's reasons
 lv run   Scale.vi "in=[1,2]" --probe 7 run it, print the indicators, and each value on a wire
-lv see   Drive.vi --changed            a picture of what the edit changed, with a red box around it
+lv see   Drive.vi --changed            a picture of what the edit changed, with a hand-drawn red box around it
 lv grep  "Drive Conditions"            the matching lines in every VI and .ctl of the project
 lv diff  main:Drive.vi Drive.vi        what changed in the code
 lv merge Drive.vi                      three-way merge of a VI that git has in conflict
@@ -34,7 +34,7 @@ lv layout, lv refresh, lv find         make space and route wires, reload in an 
 [SKILL.md](SKILL.md) is the full manual. An agent reads it before it touches a VI.
 
 - A new VI goes through LabVIEW's Clean Up Diagram and gets its front panel lined up.
-- An edit keeps the place and look of what it did not touch: nodes, wires, colours, decorations, typedef links, the icon.
+- An edit keeps the place and look of what it did not touch: nodes, wires, colours, decorations, typedef links, the icon. Nothing that was on the diagram moves; new code goes to a free spot, or where `near="UID"` or `below="UID"` says.
 - Every write is loaded into LabVIEW first, together with the VIs that call it. If LabVIEW refuses it, the old file stays.
 - A new comment or a changed constant goes into the file as it is, in 2 to 3 s, with no rebuild.
 - A VI that is open in LabVIEW shows the edit at once. Its windows keep their place, size and scroll position.
