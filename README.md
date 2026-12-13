@@ -34,7 +34,7 @@ lv layout, lv refresh, lv find         make space and route wires, reload in an 
 [SKILL.md](SKILL.md) is the full manual. An agent reads it before it touches a VI.
 
 - A new VI goes through LabVIEW's Clean Up Diagram and gets its front panel lined up.
-- An edit keeps the place and look of what it did not touch: nodes, wires, colours, decorations, typedef links, the icon. Nothing that was on the diagram moves; new code goes to a free spot, or where `near="UID"` or `below="UID"` says.
+- An edit keeps the place and look of what it did not touch: nodes, wires, colours, decorations, typedef links, the icon. Nothing that was on the diagram moves; new code goes to a free spot, or where `near="UID"` or `below="UID"` says. `push="right"` or `push="down"` on new code makes room for it between old objects, as Ctrl+drag does.
 - Every write is loaded into LabVIEW first, together with the VIs that call it. If LabVIEW refuses it, the old file stays.
 - A new comment or a changed constant goes into the file as it is, in 2 to 3 s, with no rebuild.
 - A VI that is open in LabVIEW shows the edit at once. Its windows keep their place, size and scroll position.

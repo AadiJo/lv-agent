@@ -6,6 +6,9 @@ they were, and nothing moves them: a structure keeps its size too. New objects g
 below="UID"), else beside what they are wired to, at the nearest spot that is free. Only a structure with no free spot
 for new code grows, to the right and down, and what is beside it stays. Wires whose two ends are old keep their corners.
 
+The one thing that moves old objects is push="right" or push="down" on a new one: what lies past it on its diagram moves
+on by the room the new code takes, as Ctrl+drag does, and a structure that grows for it pushes what is beside it.
+
 What the text does not hold stays as it was too: the look of controls, constants and labels, typedefs, decorations, pictures, the
 pages of a tab control, the icon, the window and the VI properties.
 
@@ -21,6 +24,7 @@ from pathlib import Path
 import harvest_parts
 import lvheap
 import wire_route
+import wire_tree
 
 GAP = 24        # between a new object and its neighbours
 EDGE = 12       # between an object and its structure's border
@@ -105,7 +109,8 @@ class Heap:
 
 class Keep:
     def __init__(self, vi, wishes=None):
-        """`wishes` says where new objects go: {uid: ("near" or "below", uid of the object to go by)}."""
+        """`wishes` says where new objects go: {uid: ("near", "below" or None, uid of the object to go by or None,
+        "right", "down" or None: the way it pushes what is there)}."""
         self.wishes = wishes or {}
         import vi2aixml
         with tempfile.TemporaryDirectory() as tmp:
@@ -148,6 +153,8 @@ class Keep:
         self.terminal = {u: t for t, u in self.owner.items() if self.heap.full.get(t) is not None and self.heap.full[t].get("class") == "fPTerm"}
         self.kept = self.new = 0
         self.led, self.grew = {}, []                          # see beside() and structure()
+        self.asked, self.pushed, self.pushes, self.moved = 0, set(), [], 0   # see push() and shove()
+        self.gaps = {}                                        # uid of an old diagram -> the pushes on it: [(k, line, by)]
 
     # ---- the old VI ----------------------------------------------------------------------------------------------
 
@@ -342,13 +349,19 @@ class Keep:
         if self.grew:
             c.report.append(f"no free spot for the new code in {', '.join('#' + u for u in self.grew)}: it grew to the right or down, "
                             "and what is beside it did not move")
-        c.report.append(f"layout: {self.kept} objects where they were, {self.new} new")
+            c.report[-1] += '. push="right" or push="down" on the new code moves it'
+        far = {}
+        for way, by in self.pushes:
+            far.setdefault(way, set()).add(by)
+        ways = " and ".join(f"{way} {'up to ' if len(by) > 1 else ''}{max(by)} px" for way, by in far.items())
+        pushed = f"{self.moved} pushed{' ' + ways if ways else ''}, " if self.moved else ""
+        c.report.append(f"layout: {self.kept} objects where they were, {pushed}{self.new} new")
 
     def diagram(self, d, origin, fits=None):
         """Place what diagram d holds. `origin` is where d starts in the old VI, None when it is all new. `fits` is how
         far down and right new objects may reach before the structure of d has to grow.
         Returns the size its structure needs, as (bottom, right)."""
-        at, new, old_ones = {}, [], set()
+        at, new, old_ones, grown = {}, [], set(), []
         for obj, el in d.placed:
             u = el.get("uid")
             old = self.old_place(u)
@@ -359,6 +372,7 @@ class Keep:
             if old and el.tag == "FreeLabel":
                 self.same[u] = obj.get("uid")
             h, w = lvheap.size_of(obj)
+            asked = self.asked
             if obj.get("uid") in self.frames:
                 h, w, old = self.sequence(obj, old)
             if obj.get("uid") in self.inner:
@@ -367,6 +381,8 @@ class Keep:
                 new.append((obj, el, h, w))
                 continue
             t, l, b, r = old[0] - origin[0], old[1] - origin[1], old[2] - origin[0], old[3] - origin[1]
+            if self.asked > asked and (h > b - t or w > r - l):
+                grown.append((id(obj), b - t, r - l))
             if el.tag in SOURCES and r - l != w:
                 l = r - w                                     # a wire leaves on the right
             if el.tag in ("Control", "Indicator") or el.tag == "Constant" and abs(b - t - h) < 5:
@@ -385,6 +401,13 @@ class Keep:
 
         # what the text gives a place goes first: what is wired to it follows it
         new.sort(key=lambda n: (n[1].get("uid") not in self.wishes, n[1].tag == "FreeLabel", n[1].tag == "Constant", rect(n[0])[1]))
+        for i, h0, w0 in grown:                               # a structure that grew for a push inside it pushes on
+            _, _, t, l, h, w = at[i]
+            self.shove(d, at, pictures, 3, l + w0, l + w, (t, t + h), True)
+            self.shove(d, at, pictures, 2, t + h0, t + h, (l, l + w), True)
+        for one in [n for n in new if (self.wishes.get(n[1].get("uid")) or (0, 0, 0))[2]]:
+            if one in new:                                    # not placed with another one's group
+                self.push(d, one, new, at, box, pictures)
         for obj, el, h, w in new:
             self.beside(d, obj, el, h, w, at, box, fits)
         for p, _, t, l, h, w in pictures.values():
@@ -393,20 +416,24 @@ class Keep:
             self.move(obj, el, t, l, h, w)
             if i in old_ones:
                 self.caption(obj, el)
-                self.kept += 1
+                self.kept += i not in self.pushed
+                self.moved += i in self.pushed
             else:
                 self.new += 1
         return self.needs([a[2:] for a in at.values()])
 
-    def hang(self, d):
-        """Put the old pictures back on diagram d, and these and the old comments behind and in front of what they were:
-        a coloured comment often lies under the code. Returns the pictures as diagram() has its objects. The old diagram
-        is the one that most of what d holds was on."""
+    def was_on(self, d):
+        """The old diagram of d: the one that most of what d holds was on. None when all of it is new."""
         was = [self.heap.home[k][0] for _, el in d.placed if el.get("uid") in self.text
                and (k := self.terminal.get(el.get("uid"), el.get("uid"))) in self.heap.home]
-        if not was:
+        return max(was, key=was.count) if was else None
+
+    def hang(self, d):
+        """Put the old pictures back on diagram d, and these and the old comments behind and in front of what they were:
+        a coloured comment often lies under the code. Returns the pictures as diagram() has its objects."""
+        was = self.was_on(d)
+        if was is None:
             return {}
-        was = max(was, key=was.count)
         old = self.pictures.get(was.get("uid"), {})
         if any(u in self.same for u in old):                  # they went to another diagram already
             old = {}
@@ -457,12 +484,9 @@ class Keep:
         g = self.now.geo.rect(self.c.ends[key][0]) if key in self.c.ends else None
         return self.c.hotpoints.of(*g) if g else None
 
-    def beside(self, d, obj, el, h, w, at, box, fits):
-        """Find a place for a new object, and move nothing for it. It wants to be where its near= or below= says (near:
-        under or above that object before beside it, where its wires run), else right of what feeds it or left of what
-        it feeds, level with the wire. A new object wired to one that the text
-        gave a place goes beside that one, so one near= or below= places a whole group. From there it takes the nearest
-        spot that is free, inside `fits` when there is one."""
+    def ties(self, d, obj, el, at):
+        """What a new object is wired to on diagram d: [(the object at the other end, None while that has no place, it
+        is the source, the level it asks for)], and the function that finds the placed object which holds a uid."""
         held = {a[1].get("uid"): i for i, a in at.items()}
 
         def holder(u):
@@ -493,9 +517,85 @@ class Keep:
                 i = holder(e.get("uid"))
                 a, b = self.term_at(own), self.level_of(k, i, at)
                 ties.append((i, (e, k) == src, b - (a[0] - top) if a and b is not None else None))
+        return ties, holder
+
+    def pushing(self, d, obj, el, at, box):
+        """Where a new object with push= goes, and the line from which it pushes: (2 for down or 3 for right, the line,
+        y, x). It goes by the object that its near= or below= names, else by what it is wired to: under that with
+        "down"; with "right" at the right of it, or in the place of an object that it feeds. None when it has neither."""
+        _, near, way = self.wishes[el.get("uid")]
+        ties, holder = self.ties(d, obj, el, at)
+        to = holder(near) if near else None
+        fed, feeds = ([i for i, source, _ in ties if i is not None and source is side] for side in (True, False))
+        by = [to] if to is not None else fed + feeds if way == "down" else fed or feeds
+        if not by:
+            return None
+        if way == "down":
+            line = max(box(i)[2] for i in by)
+            return 2, line, line + GAP, min(box(i)[1] for i in by)
+        level = next((y for i, _, y in ties if i in by and y is not None), box(by[0])[0])
+        if all(i in feeds and i not in fed for i in by):
+            line = min(box(i)[1] for i in by)
+            return 3, line, level, line
+        line = max(box(i)[3] for i in by)
+        return 3, line, level, line + GAP
+
+    def shove(self, d, at, pictures, k, line, edge, span, close=False):
+        """Push down (k is 2) or right (3), as Ctrl+drag does: all on the diagram that begins at or past `line` moves
+        on, by what it takes to get those in the rows or columns `span` clear of `edge`: 24 px clear, or with `close`
+        (beside a structure that grew) the gap they had, 12 px at most. wires() stretches the old wires over the gap."""
+        j = 5 - k
+        movers = [a for a in (*at.values(), *pictures.values()) if a[k] >= line]
+        first = min((a[k] for a in movers if a[j] < span[1] + GAP and span[0] < a[j] + a[j + 2] + GAP), default=None)
+        by = 0 if first is None else max(edge + (min(EDGE, first - line) if close else GAP) - first, 0)
+        for a in movers if by else ():
+            a[k] += by
+            self.pushed.add(id(a[0]))
+        if by:
+            self.pushes.append(("down" if k == 2 else "right", by))
+            if (was := self.was_on(d)) is not None:
+                self.gaps.setdefault(was.get("uid"), []).append((k, line, by))
+        self.asked += 1
+
+    def push(self, d, one, new, at, box, pictures):
+        """Make room for a new object with push= and the new objects that follow it, and place them. A trial with
+        all that is past its line far away shows how much room they take."""
+        obj, el, h, w = one
+        wish = self.wishes[el.get("uid")]
+        spot = self.pushing(d, obj, el, at, box)
+        if spot is None:
+            self.c.report.append(f'push="{wish[2]}" on #{el.get("uid")} left off: it has no near= and no wire to code that was there')
+            return
+        k, line = spot[:2]
+        j = 5 - k
+        away = {i: [*a[:k], a[k] + 30000 * (a[k] >= line), *a[k + 1:]] for i, a in at.items()}
+        there = lambda i: (away[i][2], away[i][3], away[i][2] + away[i][4], away[i][3] + away[i][5])
+        led = dict(self.led)
+        order = [one] + [n for n in new if n is not one]
+        for n in order:
+            self.beside(d, *n, away, there, None, spot if n is one else None)
+        group = [n for n in order if self.led.get(id(n[0])) == wish]
+        self.led = led
+        took = [a for n in group if line <= (a := away[id(n[0])])[k] < 15000]
+        if not took:                                          # no spot past the line: it goes where any new object does
+            return
+        self.shove(d, at, pictures, k, line, max(a[k] + a[k + 2] for a in took),
+                   (min(a[j] for a in took), max(a[j] + a[j + 2] for a in took)))
+        for n in group:
+            self.beside(d, *n, at, box, None, spot if n is one else None)
+            new.remove(n)
+
+    def beside(self, d, obj, el, h, w, at, box, fits, spot=None):
+        """Find a place for a new object, and move nothing for it. It wants to be where its near= or below= says (near:
+        under or above that object before beside it, where its wires run), else right of what feeds it or left of what
+        it feeds, level with the wire. A new object wired to one that the text
+        gave a place goes beside that one, so one near= or below= places a whole group. From there it takes the nearest
+        spot that is free, inside `fits` when there is one. `spot` is what pushing() gave for it."""
+        ties, holder = self.ties(d, obj, el, at)
+        top = rect(obj)[0]
         wish = self.wishes.get(el.get("uid"))
-        to = holder(wish[1]) if wish else None
-        if lead := [t for t in ties if t[0] in self.led and (not wish or self.led[t[0]] == wish)]:
+        to = holder(wish[1]) if wish and wish[1] and not spot else None
+        if not spot and (lead := [t for t in ties if t[0] in self.led and (not wish or self.led[t[0]] == wish)]):
             ties, to = lead, None
             self.led[id(obj)] = self.led[lead[0][0]]
         fed, feeds = ([i for i, source, _ in ties if i is not None and source is side] for side in (True, False))
@@ -503,7 +603,11 @@ class Keep:
         first = min((a[3] for a in at.values()), default=EDGE)
         under = max((box(i)[2] for i in at), default=top) + GAP
         far = lambda p: abs(p[0] - y) + abs(p[1] - x)
-        if to is not None:
+        if spot:
+            self.led[id(obj)] = wish
+            k, line, y, x = spot
+            far = lambda p: abs(p[0] - y) + abs(p[1] - x) + (p[k - 2] < line) * 32768
+        elif to is not None:
             self.led[id(obj)] = wish
             t, l, b, r = box(to)
             if wish[0] == "below":
@@ -635,11 +739,12 @@ class Keep:
                 h = w = 0
                 old = (*origin, *origin)
         (low, tall), (far, wide) = (self.room(was, 2), self.room(was, 3)) if same else ((None, None), (None, None))
+        asked = self.asked
         sizes = [self.diagram(d, origin, (low, far) if same else None) for d in ds]
         bottom, right = max(b for b, _ in sizes), max(r for _, r in sizes)
         if same:
             h2, w2 = tall(bottom), wide(right)
-            if (h2, w2) != (h, w):
+            if (h2, w2) != (h, w) and self.asked == asked:
                 self.grew.append(el.get("uid"))
         else:
             h2, w2 = max(h, bottom + EDGE, self.border(s)), max(w, right + EDGE, 60)
@@ -1058,7 +1163,9 @@ class Keep:
 
     def wires(self):
         """After the composer has routed: a wire between the same objects keeps its old corners, and its
-        label. Returns how many do."""
+        label. A push opened a gap in a diagram: its old wires are stretched over it first, as Ctrl+drag does, once
+        with every end past the gap moved on and once with the tunnels left where they are, as those on a border
+        that did not move are. The ends then tell which of the two it is. Returns how many keep their corners."""
         label = {t: k[0] for k, (t, _) in self.c.ends.items()}
         hot = lambda heap, t: self.c.hotpoints.of(*g) if (g := heap.geo.rect(t)) else None
         old = {}
@@ -1068,7 +1175,18 @@ class Keep:
                 who = [self.owner.get(t) for t in ts]
                 at = [hot(self.heap, t) for t in ts]
                 if None not in who and None not in at and len(ts) > 1:
-                    old.setdefault(tuple(sorted(who)), []).append((who, at, s.findtext("compressedWireTable"), s.find("label"), s.get("uid")))
+                    home = self.heap.home.get(s.get("uid"))
+                    gaps = self.gaps.get(home[0].get("uid"), ()) if home and home[0] is not None else ()
+                    inner = [i for i, t in enumerate(ts) if self.heap.geo.rect(t)[3].startswith("inner:")]
+                    ways = []                                 # (the ends, the table) it may have now
+                    for held in ((), inner) if gaps and inner else ((),):
+                        there, table = at, s.findtext("compressedWireTable")
+                        for k, line, by in gaps:
+                            if (longer := stretch(table, there, k - 2, line, by, held)) is None:
+                                break                         # not read: the wire is routed anew if an end moved
+                            there, table = longer
+                        ways.append((there, table))
+                    old.setdefault(tuple(sorted(who)), []).append((who, ways, s.find("label"), s.get("uid")))
         n = 0
         for s in self.c.bd.iter("SL__arrayElement"):
             if s.get("class") != "signal" or s.find("termList") is None:
@@ -1081,21 +1199,23 @@ class Keep:
             best, same = None, old.get(tuple(sorted(who)), ())
             lab = same[0] if len(same) == 1 else None
             for one in same:
-                was, there, table = one[:3]
-                if hit := self.match(was, there, who, at):
-                    order, off = hit
-                    if len(ends) == 2 and any(off):
-                        table = bend(table, *off)
-                    # parallel wires between two nodes all fit each other, so the place of the first end decides then
-                    far = abs(off[0]) + abs(off[1]), sum(abs(v - w) for v, w in zip(at[order[0]], there[0]))
-                    if table and not (len(ends) > 2 and any(off)) and (best is None or far < best[0]):
-                        best = far, order, table
-                        lab = one
+                for there, table in one[1]:
+                    if hit := self.match(one[0], there, who, at):
+                        order, off = hit
+                        if len(ends) == 2 and any(off):                  # the corners stay where the first end leaves
+                            start = [there[0][k] - at[order[0]][k] for k in (0, 1)]   # them room, else they go with it
+                            end = [at[order[1]][k] - there[1][k] for k in (0, 1)]
+                            table = bend(bend(table, *start, True), *end) or bend(table, *off)
+                        # parallel wires between two nodes all fit each other, so the place of the first end decides then
+                        far = abs(off[0]) + abs(off[1]), sum(abs(v - w) for v, w in zip(at[order[0]], there[0]))
+                        if table and not (len(ends) > 2 and any(off)) and (best is None or far < best[0]):
+                            best = far, order, table
+                            lab = one
             if lab:
-                self.same[lab[4]] = s.get("uid")
-            if lab and lab[3] is not None:                    # it goes along with the wire's first end
-                (y, x), (b, a) = at[who.index(lab[0][0])], lab[1][0]
-                own = self.own(self.c, (lab[3], []))
+                self.same[lab[3]] = s.get("uid")
+            if lab and lab[2] is not None:                    # it goes along with the wire's first end
+                (y, x), (b, a) = at[who.index(lab[0][0])], lab[1][0][0][0]
+                own = self.own(self.c, (lab[2], []))
                 put(own, [v + d for v, d in zip(rect(own), (y - b, x - a) * 2)])
                 s.insert(list(s).index(s.find("termList")) + 1, own)
             if best:
@@ -1130,15 +1250,90 @@ class Keep:
         return None
 
 
-def bend(table, dy, dx):
-    """A two-ended wire table whose far end moved by (dy, dx), the corners kept. None when it needs other corners."""
+def stretch(table, ends, axis, line, by, held=()):
+    """A wire after a push: what is at or past `line` on `axis` (0 down, 1 right) moved on by `by`, so each piece that
+    crosses the line is that much longer. `ends` are the wire's old hotpoints (y, x), the source first. The ends
+    numbered in `held` stay where they are, and so does what the wire has level with them.
+    Returns (the ends, the table) as they are now, or None for a wire that it cannot lead to those ends."""
     raw = bytes.fromhex(table or "")
-    if len(raw) < 2 or raw[0] < 2:
+    now = [tuple(v + by * (k == axis and v >= line and i not in held) for k, v in enumerate(p)) for i, p in enumerate(ends)]
+    pack = lambda sizes: b"".join(bytes([v]) if v < 255 else bytes([255, v >> 8, v & 255]) for v in sizes)
+    step = lambda p, d, size: (p[0] + d[0] * size, p[1] + d[1] * size)
+    spot, pieces, last = [ends[0]], [], {}                    # joints; (from, to, direction, length); joint -> end
+    if len(ends) == 2:                                        # [n] [start] [n-2 turns] [n-2 lengths]: the last is not written
+        if len(raw) < 2 or raw[0] < 2:                        # one straight piece: it gets longer, or goes along whole
+            along = abs(ends[0][1 - axis] - ends[1][1 - axis]) <= 2
+            return (now, table) if along or now[0][axis] - ends[0][axis] == now[1][axis] - ends[1][axis] else None
+        n, flat = raw[0], raw[1] in (2, 8)
+        back = [raw[1] in (1, 2)] + [b == 1 for b in raw[2:n]]
+        sizes = lengths(raw[n:])
+        if len(back) != n - 1 or len(sizes) != n - 2:
+            return None
+        for i in range(n - 1):
+            d = (0, -1 if back[i] else 1) if (i % 2 == 0) == flat else (-1 if back[i] else 1, 0)
+            size = sizes[i] if i < n - 2 else abs(ends[1][0] - spot[-1][0]) + abs(ends[1][1] - spot[-1][1])
+            pieces.append((i, i + 1, d, size))
+            spot.append(step(spot[-1], d, size))
+        head = raw[:n]
+    else:                                                     # a tree, read as wire_tree.walk reads it
+        read = wire_tree.parse(table or "")
+        if not read or read[2] is None:
+            return None
+        n, codes, sizes, mask, marks = read
+        first = wire_tree.starting(mask)
+        j, d, stack = 0, first[0], [(0, first[1:])] if len(first) > 1 else []
+        for joint, code in enumerate(codes + [None]):
+            if joint >= len(sizes):
+                return None
+            pieces.append((j, len(spot), d, sizes[joint]))
+            spot.append(step(spot[j], d, sizes[joint]))
+            j = len(spot) - 1
+            if code is not None and joint in marks or code in (None, 3):
+                last[j] = None
+            if code == 3:
+                while stack and not stack[-1][1]:
+                    stack.pop()
+                if not stack:
+                    return None
+                j, dirs = stack[-1]
+                d = dirs.pop(0)
+            elif code in wire_tree.BRANCH:
+                dirs = wire_tree.leaving(code, d)
+                d = dirs.pop(0)
+                stack.append((j, dirs))
+            elif code in (0, 1):
+                d = ((1, 0) if code == 0 else (-1, 0)) if d[1] else ((0, 1) if code == 0 else (0, -1))
+            elif code not in (None, 2):
+                return None
+        if len(pieces) != len(sizes) or len(last) != len(ends) - 1:
+            return None
+        head = raw[:len(raw) - len(pack(sizes))]
+    for j in last if len(ends) > 2 else [len(spot) - 1]:     # which end each one is
+        end = [i for i in range(1, len(ends)) if abs(spot[j][0] - ends[i][0]) + abs(spot[j][1] - ends[i][1]) <= 2 and i not in last.values()]
+        if not end:
+            return None
+        last[j] = end[0]
+    past = [p[axis] >= line for p in spot]
+    stay = {j for j, i in last.items() if i in held} | ({0} if 0 in held else set())
+    while stay:                                               # what is level with an end that stays, stays
+        j = stay.pop()
+        if past[j]:
+            past[j] = False
+            stay |= {b if a == j else a for a, b, d, _ in pieces if j in (a, b) and not d[axis]}
+    out = [size + by * d[axis] * (past[b] - past[a]) for a, b, d, size in pieces]
+    if min(out, default=1) < 1:
         return None
-    n, start = raw[0], raw[1]
-    flat = start in (2, 8)
-    back = [start in (1, 2)] + [b == 1 for b in raw[2:n]]
-    sizes, i = [], n
+    spot[0] = now[0]
+    for (a, b, d, _), size in zip(pieces, out):
+        spot[b] = step(spot[a], d, size)
+    if any(abs(spot[j][0] - now[i][0]) + abs(spot[j][1] - now[i][1]) > 2 for j, i in last.items()):
+        return None
+    return now, (head + pack(out[:len(sizes)])).hex().upper()
+
+
+def lengths(raw):
+    """The lengths at the end of a wire table: one byte each, FF and two bytes from 255 on."""
+    sizes, i = [], 0
     while i < len(raw):
         if raw[i] == 255:
             sizes.append(raw[i + 1] << 8 | raw[i + 2])
@@ -1146,6 +1341,20 @@ def bend(table, dy, dx):
         else:
             sizes.append(raw[i])
             i += 1
+    return sizes
+
+
+def bend(table, dy, dx, first=False):
+    """A two-ended wire table whose far end moved by (dy, dx), the corners kept: the last piece that way takes it up,
+    or the first one with `first`, which is how a start that moved by (-dy, -dx) is told.
+    None when it needs other corners."""
+    raw = bytes.fromhex(table or "")
+    if len(raw) < 2 or raw[0] < 2:
+        return None
+    n, start = raw[0], raw[1]
+    flat = start in (2, 8)
+    back = [start in (1, 2)] + [b == 1 for b in raw[2:n]]
+    sizes = lengths(raw[n:])
     if len(back) != n - 1 or len(sizes) != n - 2:
         return None
     for d, level in ((dx, True), (dy, False)):
@@ -1154,7 +1363,7 @@ def bend(table, dy, dx):
         own = [k for k in range(n - 1) if (k % 2 == 0) == (flat == level)]
         if not own:
             return None
-        k = own[-1]
+        k = own[0] if first else own[-1]
         if k == n - 2:                                        # the last piece's length is not written
             continue
         sizes[k] += -d if back[k] else d

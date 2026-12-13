@@ -7,7 +7,9 @@
                                                          that is there moves; new code goes to the nearest free spot
                                                          beside what it is wired to, or where it says: near="UID" or
                                                          below="UID" on one new element places it and what is wired
-                                                         to it. Constants and comments go in without a rebuild.
+                                                         to it. push="right" or push="down" on it makes the room:
+                                                         what lies past it moves on, as with Ctrl+drag.
+                                                         Constants and comments go in without a rebuild.
                                                          Notes tell what is left out, overlaps, or had to grow
   lv check X.vi|DIR...                                   does LabVIEW accept it, and if not, why
   lv run   X.vi ["control=json" ...] [--seconds N] [--probe UID[.TERMINAL]]... [--png FILE] [--data FILE]
@@ -875,23 +877,30 @@ def patch_constants(vi, changed, new_xml, out):
 
 
 TAG = re.compile(r'<(\w+)((?:\s+[\w:.-]+="[^"]*")*)\s*/?>')
-WISH = re.compile(r'\s+(near|below)="([^"]*)"')
+WISH = re.compile(r'\s+(near|below|push)="([^"]*)"')
 
 
 def _wishes(text, have, comments=False):
-    """Take near="UID" and below="UID" off the elements that are not comments, or with `comments` off the comments:
-    (the text, {uid: (which, UID)} for those of them that the old VI, which has the uids `have`, does not hold).
+    """Take near="UID", below="UID" and push="right" or "down" off the elements that are not comments, or with
+    `comments` off the comments: (the text, {uid: ("near", "below" or None, UID or None, the push or None)} for those
+    of them that the old VI, which has the uids `have`, does not hold, the uids of those that it holds).
     One on an object that is there already says nothing: lv layout moves those."""
-    found = {}
+    found, there = {}, []
 
     def tag(m):
-        if (m[1] == "FreeLabel") != comments or not (wish := WISH.search(m[2])):
+        said = dict(WISH.findall(m[2]))
+        if (m[1] == "FreeLabel") != comments or not said:
             return m[0]
         uid = re.search(r'\buid="([^"]*)"', m[2])
+        which = next((k for k in ("below", "near") if k in said), None)
         if uid and uid[1] not in have:
-            found[uid[1]] = wish[1], wish[2]
+            found[uid[1]] = which, said.get(which), said.get("push")
+        elif uid:
+            there.append(uid[1])
+        else:
+            raise Fail(f'<{m[1]}> with {" ".join(f"{k}=" for k in said)} needs a uid of its own, one that lv read does not show.')
         return m[0].replace(m[2], WISH.sub("", m[2]))
-    return TAG.sub(tag, text), found
+    return TAG.sub(tag, text), found, there
 
 
 def _numbered(text):
@@ -1265,19 +1274,28 @@ def cmd_write(paths, opt):
                 old = read_full(v) if v.exists() else ""
                 have = set(re.findall(r'\buid="(\d+)"', old))
                 # near= and below= stay on the comments for now: those can go in without a rebuild
-                asked, wishes = _wishes(from_compact(x.read_text(encoding="utf8"), v), have)
-                new, more = _wishes(_numbered(asked), have, comments=True)
+                asked, wishes, there = _wishes(from_compact(x.read_text(encoding="utf8"), v), have)
+                new, more, _ = _wishes(_numbered(asked), have, comments=True)
+                if pushy := [u for u, w in more.items() if w[2]]:
+                    raise Fail(f'push= on comment {pushy[0]}: push is for code. A comment goes to a free spot beside its near=.')
                 wishes |= more
-                for u, (which, to) in wishes.items():
-                    if not re.search(rf'\buid="{re.escape(to)}"', new) or to == u:
+                for u, (which, to, push) in wishes.items():
+                    if to is not None and (not re.search(rf'\buid="{re.escape(to)}"', new) or to == u):
                         raise Fail(f'{which}="{to}" on element {u}: no element {to} in the text. Take the uid from lv read.')
+                    if push not in (None, "right", "down"):
+                        raise Fail(f'push="{push}" on element {u}: it is push="right" or push="down".')
+                    if push == "right" and which == "below":
+                        raise Fail(f'below="{to}" with push="right" on element {u}: near="{to}" push="right" puts it at the right of '
+                                   f'#{to}, below="{to}" push="down" under it.')
+                stay = [f"near=, below= or push= on #{u} did nothing: it was on the diagram already and stays there. "
+                        'lv layout "move UID X,Y" moves an old object.' for u in there]
                 how, swap, notes, done = "new", False, [], None
                 if v.exists():
                     if lv:
                         lv.busy(v)
                     edit = _only_comments(old, asked)
                     if edit and not any(edit):
-                        print(f"{v.name}: no change")
+                        print(f"{v.name}: no change", *stay, sep="\n  note: ")
                         continue
                     if done := edit and _in_place(lv, v, edit, new, draft):
                         how, notes = done
@@ -1315,7 +1333,7 @@ def cmd_write(paths, opt):
                         state += f", and so are its {n} caller(s)" if "accepts" in state else ""
                 else:
                     _put(lv, draft, v)
-                print(f"{v.name}: {how}, {state} ({time.perf_counter() - t:.1f} s)", *notes, sep="\n  note: ")
+                print(f"{v.name}: {how}, {state} ({time.perf_counter() - t:.1f} s)", *notes, *stay, sep="\n  note: ")
             except (Fail, ValueError, OSError, ET.ParseError) as e:
                 bad = 1
                 print(f"{v.name}: {e}")
