@@ -1,27 +1,44 @@
 ---
 name: labview
-description: Read, write, check, run, probe, lay out, picture, compare and merge LabVIEW VIs from a shell with the `lv` command. Use for any .vi file - to explain one, edit one, make a new one, find out why it is broken, see its front panel or charts, watch the values on its wires, see what changed in git, or solve a merge conflict.
+description: Read, search, write, check, run, probe, lay out, picture, compare and merge LabVIEW VIs from a shell with the `lv` command. Use for any .vi or .ctl file - to explain one, edit one, add a comment, make a new one, find out why it is broken, see its front panel or charts, watch the values on its wires, see what changed in git, or solve a merge conflict.
 ---
 
 # LabVIEW from a shell
 
-`lv` (`lv.cmd` on Windows) lies next to this file. There is no server: each command starts LabVIEW when it needs it and quits it again. A LabVIEW the user has open is used as it is, left open, and shows your edits at once.
+`lv` (`lv.cmd` on Windows) lies next to this file. There is no server: each command starts LabVIEW when it needs it and quits it again. A LabVIEW the user has open is used as it is, left open, and shows your edits at once. Its windows keep their place, size and scroll position.
 
 | command | does | LabVIEW |
 |---|---|---|
-| `lv read X.vi [--outline] [--under UID] [-o F.xml]` | VI as text. A big VI prints its outline, read the parts with `--under` | no |
+| `lv read X.vi [--outline] [--under UID] [-o F.xml]` | VI as text. A big VI prints its outline, read the parts with `--under`. `lv read X.ctl` prints the type of a typedef | no |
+| `lv grep PATTERN [DIR\|FILE...] [--files]` | the lines that match in every VI and `.ctl` of the project, with their uids. The first run on a project reads each file (about 20 s for 800), after that 0.1 s | no |
 | `lv write F.xml X.vi [--replace]` | text to VI, only if LabVIEW accepts it and no caller breaks. Several pairs in one call are faster | yes |
 | `lv check X.vi\|DIR` | would it run, and if not, LabVIEW's Error List | yes |
 | `lv run X.vi "gain=2.5" "names=[\"a\"]" [--seconds N]` | set controls, run, print indicators, charts and graphs as JSON. After N s (30) it reads, then aborts | yes |
 | `lv run ... --probe UID[.OUTPUT]` | also every value that passed on that wire (repeat for more wires). The VI itself is not changed | yes |
 | `lv run ... --png F.png`, `--data F.json` | picture of the panel after the run, all values uncut | yes |
 | `lv see X.vi [--diagram] [-o F.png]` | picture of the panel or diagram, as LabVIEW draws it. Read the PNG | yes |
-| `lv see X.vi --under UID [-o F.png]` | picture of one piece: a structure, one case or event frame even when it is hidden, a node and what is around it | yes |
+| `lv see X.vi --under UID[,UID...] [--mark UID[,UID...]] [-o F.png]` | picture of the piece that holds these objects: a structure, one case or event frame even when it is hidden, a node and what is around it. `--mark` draws a red box around each object named | yes |
+| `lv see X.vi --changed [--since REV] [-o F.png]` | picture of what your edit changed: the piece with everything that is new or different since the last commit, each in a red box | yes |
 | `lv layout X.vi ["OP ..." ...] [-o F.png]` | where every object and wire is; with operations, move things and make room. The code stays the same | yes |
 | `lv refresh X.vi\|DIR [--discard]`, `lv refresh --cache` | reload VIs in the open LabVIEW after git or another tool changed them; clear the compiled code | open |
 | `lv find TEXT...` | terminal names of a node, path and pane of a subVI. Never guess either | no |
 | `lv diff X.vi`, `lv diff REV:X.vi X.vi`, `lv diff A.vi B.vi` | what changed in the code and panel, one line each: since the last commit, since a commit or branch, between two files | no |
 | `lv merge X.vi`, `lv merge BASE.vi OURS.vi THEIRS.vi [-o M.vi]` | three-way merge: the VI git has in conflict, or any three files | yes |
+
+## A small edit
+
+A comment, a constant, one node: four commands, and nothing else. Do not read files the task does not name, do not check or picture the VI before the edit, and do not run `lv check` after a write that says "LabVIEW accepts it".
+
+```
+lv grep "Drive Conditions" [X.vi]             which VI, which uid. Name the file when you know it
+lv read "TeleOp Default.vi" -o edit.xml       the text; change it with your editor
+lv write edit.xml "TeleOp Default.vi" --replace   2 to 3 s for constants and comments
+lv see "TeleOp Default.vi" --changed -o change.png
+```
+
+Then delete `edit.xml`, look at the picture, and put it in your answer.
+
+A comment is `<FreeLabel comment="text"/>`, with `\0A` for a new line. Give a new one `near="UID"` and leave its uid out: it goes to the nearest free spot beside that object, in the same loop or frame. `lv write` prints the uid it got and where it is, in the pixels of `lv layout`. Without `near` it goes above the code, or in the structure it stands in, at the first free spot. `near` takes a node, a constant, a terminal or a structure, not a tunnel.
 
 ## Edit a VI
 
@@ -30,20 +47,28 @@ description: Read, write, check, run, probe, lay out, picture, compare and merge
 
 - Objects keep their place and wires their corners. What is new goes beside what it is wired to, and the code right of it moves over when there is no room. The output says how many objects stayed. Look at it with `lv see X.vi --diagram`.
 - Nodes, structures, constants and controls keep their uid when a VI is rebuilt. Tunnels, shift registers and Feedback Nodes get new ones: read the VI again before the next edit or a `--probe` on one of those. So does a control or constant whose typedef link LabVIEW had to put back. A new element needs a uid that is not in the text yet.
-- Change only constants and nothing else in the file is touched. Any other edit rebuilds the VI. The icon, VI properties, colours, decorations, tab controls, labels, typedef links and the look of each control stay. So do wire labels, the case or frame on show, the look of comments, and the polymorphic selector of a call whose instance is unchanged. So do the arrow from a comment to an object or a wire, as long as that is still there, pictures and lines on the diagram, and where the diagram is scrolled to. In the text `about="UID"` on a `FreeLabel` names the object its arrow points to; you cannot draw a new arrow. A control or constant whose type changes gets the standard look.
+- Change only constants and comments (new ones, new words, removed ones) and nothing else in the file is touched: the output says "in place, layout kept". Any other edit rebuilds the diagram, which takes longer, since each caller is checked too. In a rebuild the icon, VI properties, colours, decorations, tab controls, labels, typedef links and the look of each control stay. So do wire labels, the case or frame on show, the look of comments, and the polymorphic selector of a call whose instance is unchanged. So do the arrow from a comment to an object or a wire, as long as that is still there, pictures and lines on the diagram, and where the diagram is scrolled to. In the text `about="UID"` on a `FreeLabel` names the object its arrow points to; you cannot draw a new arrow. A control or constant whose type changes gets the standard look.
 - `lv write` prints a `note:` for everything it had to leave out. Pass it on.
 - A `note:` about an overlap names a spot that your edit made worse: "wire 12 runs behind Add #7", "Comment #30 covers Add #7". Fix it with `lv layout` (below) or say why it stays. An overlap that was there before is not listed.
 - A new VI comes out clean: the diagram through Clean Up Diagram, the panel lined up with controls left and indicators right, the window sized to fit. Do not place things by hand first, look at it, then change what you do not like.
 - It refuses a VI with unsaved changes in LabVIEW, or one that is running there. `--discard` throws away the user's work: ask first.
+- The user may have the VI open. Its windows stay where they are and show the new code after the write. Do not close, reopen or `lv refresh` a VI that you wrote with `lv write`.
 - `lv run` really runs the VI. Do not run code that moves hardware, deploys, or writes files unless the user asked for that.
 
 ## Show the user some code
 
-Do not describe a diagram when you can show it. Take the uid of the piece from `lv read X.vi --outline`, run `lv see X.vi --under UID -o F.png`, look at the picture, and put it in your answer. LabVIEW does not have to be open, and the VI is not changed. For a Case Structure make one picture per frame that matters.
+Do not describe a diagram when you can show it. LabVIEW does not have to be open, and the VI is not changed.
+
+- **Show the piece, not the whole diagram.** After an edit that is `lv see X.vi --changed`. For code you explain, take the uids from `lv read` and run `lv see X.vi --under UID[,UID...]`. `--diagram` is for a question about the diagram as a whole.
+- **Mark what you talk about.** `--mark UID[,UID...]` draws a red box around each object. Use it when the object is small in the picture (a constant, a short comment, one node among many) or when the picture has more than about ten objects. `--changed` marks by itself.
+- **A big picture hides a small change.** When the picture is over about 1400 px on a side, the tool prints a note. Then take one picture per object, `lv see X.vi --under UID --mark UID`, and show those instead of the big one, or next to it.
+- **Look at each picture before you send it.** The change must be in it, and a person must find it in two seconds. If not, crop closer or mark it. Under each picture say what the red box is around.
+- Objects in different frames of one Case Structure cannot be in one picture. The tool names those it left out, take a picture of each.
+- LabVIEW leaves some old comments out of printed pictures, the ones with an arrow handle that a template brought. The tool says so. Quote their words from `lv read`.
 
 ## Compare and merge
 
-`lv diff` lines start with `-` (gone), `+` (new) or `~` (changed, old -> new). Moved objects, colours and recompiles are not listed. The uids are those of the second file, so `lv see X.vi --under UID` shows the place.
+`lv diff` lines start with `-` (gone), `+` (new) or `~` (changed, old -> new). Moved objects, colours and recompiles are not listed. The uids are those of the second file, so `lv see X.vi --under UID` shows the place, and `lv see X.vi --changed` shows all of them.
 
 When git reports a conflict in a `.vi`, the file on disk is still the version of ours. `lv merge X.vi` takes the three versions from git and writes the merge to X.vi, if nothing clashes and LabVIEW accepts it. Then `git add X.vi`. In a rebase, git calls the branch you rebase onto "ours".
 
