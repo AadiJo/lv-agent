@@ -536,12 +536,16 @@ def _variants(x):
 
 
 def _set(v, k, x):
-    """Set a control and look whether it took the value: LabVIEW drops one of the wrong shape without an error."""
+    """Set a control and look whether it took the value: LabVIEW drops one of the wrong shape, often without an error."""
+    from pythoncom import com_error
     for form in (lambda y: y, _variants):
-        v.SetControlValue(k, form(x))
-        if _same(x, now := v.GetControlValue(k)):
+        try:
+            v.SetControlValue(k, form(x))
+        except (TypeError, com_error):
+            continue
+        if _same(x, v.GetControlValue(k)):
             return
-    raise Fail(f"control '{k}' did not take {json.dumps(x)}, it holds {json.dumps(_brief(now), default=str)}. "
+    raise Fail(f"control '{k}' did not take {json.dumps(x)}, it holds {json.dumps(_brief(v.GetControlValue(k)), default=str)}. "
                "Write a cluster as a list in the order of its type, an enum as its index.")
 
 
