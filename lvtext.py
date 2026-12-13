@@ -103,6 +103,9 @@ def unpack(text):
             e.set("inputs", f"value:{i}")
     outs = _outs(root)
     for e in root.iter():
+        for k in ("selectin", "maxin"):
+            if len(outs.get(e.get(k), ())) == 1:
+                e.set(k, f"{e.get(k)}.{outs[e.get(k)][0]}")
         if i := e.get("inputs"):
             new = []
             for a, b in _pairs(i):
@@ -122,8 +125,9 @@ def _is_source(e, p):
     if e.tag != "Tunnel":
         return e.tag in ("Control", "Constant")
     side = (e.get("_id") or "")[:2]
-    if p is not None and p.tag == "Diagram":
+    inner = lambda x: x.tag == "Diagram" or x.tag.endswith("Frame")
+    if p is not None and inner(p):
         return side != "Ou"
-    if p is not None and p.find("Diagram") is not None:
+    if p is not None and any(map(inner, p)):
         return side != "In"
     return True
