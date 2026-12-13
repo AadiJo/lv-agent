@@ -3193,7 +3193,7 @@ class Composer:
         return cons - INDEX_SHIFT + 1
 
     def instantiate(self, key, own_uid=None, own_path=None, part=None):
-        got = part or self.parts.get(key)                     # lv-agent patch 11: `part` is cut from the old VI
+        got = part or self.parts.get(key)                     # lv-agent patch 12: `part` is cut from the old VI
         if got is None:
             return None
         heap, types, source = got
@@ -4064,7 +4064,7 @@ class Composer:
         it takes the control's final bounds (TYPEDEF_BOUND_REPORT has the measurement)."""
         self.typedef_links = {}
         for where, outer, ddo, td, ctl in self.typedef_binds:
-            if where == "fp" and self.keep and self.keep.holder(self, outer, ddo, td):   # lv-agent patch 11
+            if where == "fp" and self.keep and self.keep.holder(self, outer, ddo, td):   # lv-agent patch 12
                 self.typedef_links.setdefault(os.path.normcase(unescape(ctl)), (unescape(ctl), td, [], []))[
                     2].append(int(ddo.get("uid")))
                 continue
@@ -4376,10 +4376,12 @@ class Composer:
             # geometry; a ctl= or a style keeps its own route
             force = "errClust"
         self._listbox_rsrc = getattr(self, "fpclass_rsrc", {}).get(el.get("uid"))
-        # lv-agent patch 11: a control the text did not change is the old VI's own, with its size, colours and parts
+        # lv-agent patch 12: a control the text did not change is the old VI's own, with its size, colours and parts
         own = self.keep.control(self, el, tree) if self.keep and not xctl else None
         if own is not None:
             fpdco, src = own, "the VI itself"
+            lost = " of %r not composed" % name                    # about the part it would have had otherwise
+            self.report[:] = [r for r in self.report if lost not in r]
             if name in getattr(self, "degraded_controls", {}):
                 del self.degraded_controls[name]
                 force = "stdGraph" if (style or "").startswith("graph") else None
@@ -4768,7 +4770,9 @@ class Composer:
         diag = self.diag_of(el)
         name = unescape(el.get("_name") or "")
         tree = type_tree(aixml_type, label=name or None, constant=True)
-        term, src, _, _ = self.build_ddo(tree, None, "const", None)
+        # lv-agent patch 12: a constant the text did not change is the old VI's own
+        own = self.keep.control(self, el, tree) if self.keep else None
+        term, src = (own, "the VI itself") if own is not None else self.build_ddo(tree, None, "const", None)[:2]
         dco = term.find("dco")
         ddo = dco.find("ddo")
         bound = self._typedef_binding(el, tree, name, "constant", plain_look=True)
@@ -4778,7 +4782,9 @@ class Composer:
         ddo.set("uid", str(self.claim(el.get("uid"))))
         self.used_uids.discard(old)
         dco.find("ConstValue").text = const_value(tree, el.get("value"))
-        if ddo.get("class") == "stdClust":
+        if own is not None:
+            pass
+        elif ddo.get("class") == "stdClust":
             vals = parse_literal(el.get("value"))
             self._fit_cluster(ddo, name, tree, vals if isinstance(vals, list) else [])
             if (aixml_type or "").replace(" ", "") == self.ERROR_CLUSTER_TYPE:
@@ -4795,7 +4801,8 @@ class Composer:
         if ddo.get("class") == "indArr" and (aixml_type or "").replace(" ", "").startswith("array{"):
             vals = parse_literal(el.get("value") or "[]")
             count = len(vals) if isinstance(vals, list) else 0
-        self.tidy_consts.append((ddo, count))
+        if own is None:
+            self.tidy_consts.append((ddo, count))
         for _, net in pairs(el.get("outputs")):
             if net:
                 self.net_type[net] = type_tree(aixml_type, constant=True)
@@ -5324,7 +5331,9 @@ class Composer:
         if code is None:
             raise Unsupported("FixedConst %r is not composable yet" % name)
         diag = self.diag_of(el)
-        got = self.instantiate("fixed/%s" % code)
+        got = self.keep.fixed(self, el) if self.keep else None  # lv-agent patch 12
+        own = got is not None
+        got = got or self.instantiate("fixed/%s" % code)
         if got is None:
             raise Unsupported("no part harvested for FixedConst %r" % name)
         term, donor_types, src = got
@@ -5332,7 +5341,8 @@ class Composer:
         old = int(ddo.get("uid"))
         ddo.set("uid", str(self.claim(el.get("uid"))))
         self.used_uids.discard(old)
-        self._set_label(ddo, "")
+        if not own:
+            self._set_label(ddo, "")
         tree = plain(lvheap.strip_label(donor_types[0]))
         lvheap.set_typeids(term, [self.heap_tid(tree) for _ in lvheap.typeid_elements(term)])
         diag.z.insert(0, ET.Element("SL__arrayElement", {"uid": term.get("uid")}))
@@ -16121,8 +16131,9 @@ class Composer:
             self.cons.remove(c)
         for c in conns:
             self.cons.append(c)
-        if self.keep:                                           # lv-agent patch 12: the old panel's decorations
+        if self.keep:                                           # lv-agent patch 12: what the text does not hold
             self.keep.decorate()
+            self.keep.polymorphic()
         self.renumber_piccs()
         self.fit_diagram_view()
         self.count_bound_nodes()
@@ -16141,6 +16152,8 @@ class Composer:
             win = set_panel_window(self.fp, self.main, self.window_geometry)
             self.report.append("panel window left %(left)d top %(top)d width %(width)d height %(height)d "
                                "scrollBars %(scrollBars)s" % win)
+        if self.keep:                                           # lv-agent patch 12
+            self.keep.scroll()
         fit_heap_text(self.fp)
         fit_heap_text(self.bd)
         escape_heap_control_chars(self.fp)

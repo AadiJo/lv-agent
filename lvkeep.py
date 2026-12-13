@@ -105,11 +105,12 @@ class Keep:
 
     @staticmethod
     def cut(b):
-        """Every control on the panel in the form of the composer's parts: uid -> (heap, its types). The second table
-        has the controls that are an instance of a typedef."""
+        """Every control on the panel and constant on the diagram in the form of the composer's parts: uid -> (heap, its
+        types). The second table has the controls that are an instance of a typedef."""
         out, holders = {}, {}
-        for p in b.fp.iter("SL__arrayElement"):
-            ddo = p.find("ddo") if p.get("class") == "fPDCO" else None
+        for p in [*b.fp.iter("SL__arrayElement"), *b.bd.iter("SL__arrayElement")]:
+            ddo = p.find("ddo") if p.get("class") == "fPDCO" else p.find("dco/ddo") if p.find("dco/ConstValue") is not None \
+                or p.find("dco[@class='bDConstDCO']") is not None else None
             linked = [e for e in p.iter() if e.get("class") in ("typeDef", "xControl", "udClassDDO")]
             if ddo is None or linked not in ([], [ddo]) or linked and ddo.get("class") != "typeDef":
                 continue                                      # linked to another file: the composer builds it with its link
@@ -164,22 +165,46 @@ class Keep:
            "format", "inputs", "outputs", "uid_parent", "_id"}
 
     def control(self, c, el, tree):
-        """The old VI's own control for text element el, None when its type or style changed."""
+        """The old VI's own control or constant for text element el, None when its type or style changed."""
         import aixml2vi
         was, part = self.text.get(el.get("uid")), self.controls.get(el.get("uid"))
         look = lambda e: {k: v for k, v in e.attrib.items() if k not in self.SET}
         if part is None or was is None or was.tag != el.tag or look(was) != look(el):
             return None
-        types = part[1]
+        types, ddo = part[1], next(part[0].iter("ddo"))
         if aixml2vi.type_sig(types[0]) != aixml2vi.type_sig(tree):
             return None
-        heap, _, _ = c.instantiate("", part=(copy.deepcopy(part[0]), types, ""))
+        if el.tag == "Constant" and was.get("value") != el.get("value") and ddo.get("class") not in ("stdColorNum", "stdRing", "stdBool"):
+            return None                                       # its box was as wide as the old value
+        heap = self.own(c, part)
         same = aixml2vi.type_sig(types[0])
         lvheap.set_typeids(heap, [c.heap_tid(tree if aixml2vi.type_sig(t) == same else t) for t in types])
         if was.get("_name") != el.get("_name"):
-            c._set_label(heap.find("ddo"), tree.get("Label") or "")
+            c._set_label(next(heap.iter("ddo")), tree.get("Label") or "")
         self.taken.add(el.get("uid"))
         return heap
+
+    def fixed(self, c, el):
+        """The old VI's own palette constant (pi, a tab) for text element el, as the composer's parts are."""
+        was, part = self.text.get(el.get("uid")), self.controls.get(el.get("uid"))
+        if part is None or was is None or (was.tag, was.get("_name")) != (el.tag, el.get("_name")):
+            return None
+        return self.own(c, part), part[1], "the VI itself"
+
+    def own(self, c, part):
+        """A copy of an old object for the new VI, its fonts looked up in that VI's table."""
+        heap = copy.deepcopy(part[0])
+        old, new = self.main.find("FTAB/Section"), c.main.find("FTAB/Section")
+        if old is not None and new is not None:
+            lead, at = int(old.get("Prop3") or 0), int(new.get("Prop3") or 0)
+            look = lambda f: (f.attrib, f.findtext("Name"))
+            for e in heap.iter("fontid"):
+                font, have = old.findall("Font")[lead + int(e.text)], new.findall("Font")[at:]
+                n = next((i for i, f in enumerate(have) if look(f) == look(font)), len(have))
+                if n == len(have):
+                    new.append(copy.deepcopy(font))
+                e.text = str(n)
+        return c.instantiate("", part=(heap, part[1], ""))[0]
 
     def holder(self, c, outer, ddo, td):
         """Put the old VI's own instance of typedef td in the place of control ddo, if the text did not change it."""
@@ -193,8 +218,8 @@ class Keep:
         if part is None or was is None or now is None or was.tag != now.tag or look(was) != look(now) \
                 or body(part[1][0]) != body(td):
             return False
-        heap, types, _ = c.instantiate("", part=(copy.deepcopy(part[0]), part[1], ""))
-        lvheap.set_typeids(heap, [c.heap_tid(td if t.get("Type") == "TypeDef" else t) for t in types])
+        heap = self.own(c, part)
+        lvheap.set_typeids(heap, [c.heap_tid(td if t.get("Type") == "TypeDef" else t) for t in part[1]])
         own = heap.find("ddo")
         own.set("uid", uid)
         own.set("_donor_bounds", own.findtext("bounds"))
@@ -297,6 +322,8 @@ class Keep:
             self.beside(d, obj, el, h, w, at, box, push)
         for i, (obj, el, t, l, h, w) in at.items():
             self.move(obj, el, t, l, h, w)
+            if i in want:
+                self.caption(obj, el)
             if i not in want:
                 self.new += 1
             elif want[i] == (t, l):
@@ -540,6 +567,23 @@ class Keep:
                 q = rect(srn)
                 put(srn, (q[0] + t - top, q[1] + l - left, q[2] + t - top, q[3] + l - left))
 
+    def caption(self, obj, el):
+        """The label of a node, structure or terminal: its place, shown or hidden, its colours."""
+        u = el.get("uid")
+        was = self.heap.full.get(self.terminal.get(u, u))
+        lab = was.find("label") if was is not None else None
+        if lab is None or lab.find("bounds") is None or self.text[u].get("_name") != el.get("_name"):
+            return
+        new, now = self.own(self.c, (lab, [])), obj.find("label")
+        q, (h0, w0), (h, w) = rect(lab), lvheap.size_of(was), lvheap.size_of(obj)
+        y, x = (h - h0) * (q[0] >= h0), (w - w0) * (q[1] >= w0)     # below or right of an object of another size
+        put(new, (q[0] + y, q[1] + x, q[2] + y, q[3] + x))
+        if now is not None:
+            obj[list(obj).index(now)] = new
+        else:
+            after = [e.tag for e in was][list(was).index(lab) + 1:]
+            obj.insert(next((i for i, e in enumerate(obj) if e.tag in after), len(obj)), new)
+
     def tunnels(self):
         """New tunnels: level with the wire that reaches them, clear of the others on that border."""
         for s in [self.now.full[u] for u in self.inner] + [f for fs in self.frames.values() for f, _, _ in fs if len(fs) == 1]:
@@ -637,7 +681,7 @@ class Keep:
         own = [(rank.get(p.find("ddo").get("uid") if p.find("ddo") is not None else None, -1), p) for p in z]
         for n, (_, d) in enumerate(self.decorations):
             if d is not None:
-                own.append((n, self.c.instantiate("", part=(d, [], ""))[0]))
+                own.append((n, self.own(self.c, (d, []))))
         z[:] = [p for _, p in sorted(own, key=lambda x: x[0])]
         if theirs is None or theirs.get("class") != ours.get("class"):
             return                                            # a panel with splitters: the new one has one pane
