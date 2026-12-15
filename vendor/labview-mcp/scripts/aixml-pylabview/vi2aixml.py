@@ -1474,6 +1474,20 @@ class _Owners(dict):
         self.order.append(k)
 
 
+def _before_nulls(data, after):
+    """Start and text of each match of ([^\\x00-\\x1f][^\\x00]{0,120}?\\.vi)\\x00{7} + after. lv-agent patch: found from its end,
+    as that pattern tries 120 bytes from each byte of an instance, 4 s for 1.8 MB."""
+    done = 0
+    for m in re.finditer(rb"\.vi\x00{7}" + after, data):
+        end = m.start()
+        start = max(done, end - 121, data.rfind(b"\0", 0, end) + 1)
+        while start < end and data[start] < 0x20:
+            start += 1
+        if start < end:
+            yield start, data[start:end + 3]
+            done = m.end()
+
+
 class Reader:
     """Heap -> AIXML. uids follow LabVIEW's own export (uid_survey.py over 200 exports): a
     control/constant is its ddo, a node its own uid, a Structure the structure node, a CaseFrame
@@ -1685,11 +1699,10 @@ class Reader:
             # stands earlier in some instances
             found = None
             for after in (rb"\tLocalized", rb"[\x01-\x40][A-Za-z]", rb"[\x01-\x40]_"):
-                for m in re.finditer(rb"([^\x00-\x1f][^\x00]{0,120}?\.vi)\x00{7}" + after, data):
+                for start, tail in _before_nulls(data, after):
                     # the path's last component, a Pascal string: its length byte precedes it
-                    tail = m.group(1)
                     for i in range(len(tail) - 4, -1, -1):
-                        if m.start(1) + i > 0 and data[m.start(1) + i - 1] == len(tail) - i:
+                        if start + i > 0 and data[start + i - 1] == len(tail) - i:
                             name = tail[i:].decode("mac_roman", "replace")
                             if not name.startswith("Configure "):
                                 found = name
