@@ -31,6 +31,8 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
 19. `vi2aixml.py` finds the VI names in an Express VI's instance from their end, not with a pattern tried at each byte.
 20. The name tables are read once per process, and pylabview looks a code up in its enum instead of building a set of it.
 21. `resolve.py` keeps its index of LabVIEW's folders in `%LOCALAPPDATA%\lv-agent\install.json`, good until a folder in it changes.
+22. `lvheap.extract` keeps what pylabview made of a VI in `%LOCALAPPDATA%\lv-agent\bundles`, 300 MB at most, found by the VI's
+    bytes, its file name and the version of pylabview: the next read, layout or compose of the same VI does not parse it again.
 
 `pywin32/` is from the PyPI wheel of pywin32 312 for Python 3.14, cut down to what `lv` loads: `pythoncom`, `pywintypes`,
 `win32com.client` and `win32com.server`, and the Python files of `win32/lib`.

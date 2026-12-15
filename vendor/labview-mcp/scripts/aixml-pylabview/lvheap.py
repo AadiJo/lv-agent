@@ -11,12 +11,17 @@ and a flat TypeDesc points at its children by FLAT id. `TypeTree` resolves all o
 self-contained element so a part can travel between VIs; `TypeTable` does the reverse when a VI
 is composed.
 """
+import contextlib
 import copy
+import functools
+import hashlib
+import json
 import struct
 import os
 import re
 import subprocess
 import sys
+import zlib
 import xml.etree.ElementTree as ET
 
 # scripts\aixml-pylabview since 2026-10-12 (experiments\aixml-without-grpc before), so REPO is the
@@ -241,14 +246,80 @@ def _failure_text(out, limit):
     return (errs[-1] + " | " + text) if errs else text
 
 
+# lv-agent patch: bundles are kept on disk. What pylabview makes of a VI depends on the VI's bytes, its file name and
+# pylabview itself, and a compose or a read meets the same VIs again and again.
+KEEP_MB = 300
+
+
+@functools.lru_cache(None)
+def _kept_bundles():
+    """(The folder of the kept bundles, what this pylabview is)."""
+    base = os.environ.get("LABVIEWMCP_CACHE_DIR") or os.path.join(os.path.expanduser("~"), ".labviewmcp", "cache")
+    app = os.path.join(os.path.dirname(PYLABVIEW_CMD), "app", "pylabview")
+    with os.scandir(app) as files:
+        stamp = sorted((f.name, f.stat().st_size, f.stat().st_mtime_ns) for f in files if f.name.endswith(".py"))
+    return os.path.join(base, "bundles"), repr(stamp).encode()
+
+
+@functools.lru_cache(None)
+def _drop_old_bundles(folder):
+    """Once per process that adds a bundle: the ones not used for longest go when there are more than KEEP_MB."""
+    with os.scandir(folder) as files:
+        files = sorted(((f.stat().st_mtime_ns, f.stat().st_size, f.path) for f in files), reverse=True)
+    total = 0
+    for _, size, path in files:
+        total += size
+        if total > KEEP_MB << 20:
+            with contextlib.suppress(OSError):
+                os.remove(path)
+
+
+def _keep_bundle(kept, out_dir):
+    files = {name: open(os.path.join(out_dir, name), "rb").read() for name in os.listdir(out_dir)}
+    head = json.dumps([(name, len(data)) for name, data in files.items()]).encode()
+    os.makedirs(os.path.dirname(kept), exist_ok=True)
+    part = "%s.%d" % (kept, os.getpid())
+    with open(part, "wb") as f:
+        f.write(zlib.compress(b"\n".join([head, b"".join(files.values())]), 1))
+    os.replace(part, kept)
+    _drop_old_bundles(os.path.dirname(kept))
+
+
+def _take_bundle(kept, out_dir):
+    """Write the kept bundle out. False when there is none."""
+    try:
+        with open(kept, "rb") as f:
+            head, data = zlib.decompress(f.read()).split(b"\n", 1)
+    except (OSError, ValueError, zlib.error):
+        return False
+    at = 0
+    for name, size in json.loads(head):
+        with open(os.path.join(out_dir, name), "wb") as f:
+            f.write(data[at:at + size])
+        at += size
+    with contextlib.suppress(OSError):
+        os.utime(kept)
+    return True
+
+
 def extract(vi_path, out_dir, timeout=120):
     """VI -> bundle. Returns the main xml path."""
     os.makedirs(out_dir, exist_ok=True)
     base = os.path.splitext(os.path.basename(vi_path))[0]
     main = os.path.join(out_dir, base + ".xml")
+    kept = None
+    if os.path.isfile(vi_path) and not os.listdir(out_dir):
+        folder, stamp = _kept_bundles()
+        with open(vi_path, "rb") as f:
+            kept = os.path.join(folder, hashlib.sha1(b"\0".join([stamp, os.path.basename(vi_path).encode("utf-8", "replace"), f.read()])).hexdigest())
+        if _take_bundle(kept, out_dir):
+            return main
     code, out = run_pylabview(["-x", "-i", vi_path, "-m", main], timeout=timeout)
     if code != 0 or not os.path.exists(main):
         raise RuntimeError("extract failed for %s: %s" % (vi_path, _failure_text(out, 2000)))
+    if kept:
+        with contextlib.suppress(OSError):
+            _keep_bundle(kept, out_dir)
     return main
 
 
