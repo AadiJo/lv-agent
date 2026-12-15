@@ -1479,7 +1479,7 @@ class HeapNode(object):
         self.parsed_data_updated = False
 
     def getScopeInfo(self):
-        if self.scopeInfo not in set(item.value for item in NODE_SCOPE):
+        if self.scopeInfo not in NODE_SCOPE._value2member_map_:
             return self.scopeInfo
         return NODE_SCOPE(self.scopeInfo)
 

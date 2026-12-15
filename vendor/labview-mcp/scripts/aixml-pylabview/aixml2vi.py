@@ -21,6 +21,7 @@ Structures, subVI calls, clusters and arrays are refused by name rather than hal
 import collections
 import copy
 import csv
+import functools
 import html
 import json
 import os
@@ -2292,6 +2293,8 @@ def unescape(s):
     """AIXML escapes a few characters in names as \\XX hex - and a BACKSLASH in a terminal name
     as a doubled backslash: NI writes the label `delimiter (\\t)` as `delimiter (\\\\t)`,
     counted in its own exports, where a value would carry \\5C."""
+    if "\\" not in s:         # lv-agent patch: nearly every name, 6000 of them per load_names
+        return s
     out, i = [], 0
     while i < len(s):
         if s.startswith("\\\\", i):
@@ -2912,6 +2915,7 @@ def _tsv(path):
 TERM_ALIASES = {("8208", "1"): ("value",)}
 
 
+@functools.lru_cache(None)         # lv-agent patch: the tables are the same for every VI, and nobody changes them
 def load_names():
     """primitive-names.tsv / terminal-names.tsv (experiments/pylabview), plus local supplements:
     names primitive-names.tsv lacks (Greater?, Greater Or Equal? ... primitive-names-extra.tsv),

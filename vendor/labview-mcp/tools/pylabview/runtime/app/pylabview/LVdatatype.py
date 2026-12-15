@@ -692,7 +692,7 @@ class TDObject:
             return TD_MAIN_TYPE(self.otype >> 4)
 
     def fullType(self):
-        if self.otype not in set(item.value for item in TD_FULL_TYPE):
+        if self.otype not in TD_FULL_TYPE._value2member_map_:
             return self.otype
         return TD_FULL_TYPE(self.otype)
 
@@ -2511,7 +2511,7 @@ class TDObjectRef(TDObjectContainer):
         return ret
 
     def refType(self):
-        if self.reftype not in set(item.value for item in REFNUM_TYPE):
+        if self.reftype not in REFNUM_TYPE._value2member_map_:
             return self.reftype
         return REFNUM_TYPE(self.reftype)
 
@@ -2654,7 +2654,7 @@ class TDObjectMeasureData(TDObject):
         return ret
 
     def dtFlavor(self):
-        if self.flavor not in set(item.value for item in MEASURE_DATA_FLAVOR):
+        if self.flavor not in MEASURE_DATA_FLAVOR._value2member_map_:
             return self.flavor
         return MEASURE_DATA_FLAVOR(self.flavor)
 

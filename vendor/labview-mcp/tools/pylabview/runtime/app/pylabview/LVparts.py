@@ -163,7 +163,7 @@ class PARTID(enum.IntEnum):
     GRAPH_PLOT_LEGEND	= 8019
 
 def partIdToEnum(partId):
-    if partId not in set(item.value for item in PARTID):
+    if partId not in PARTID._value2member_map_:
         return partId
     return PARTID(partId)
 
@@ -329,7 +329,7 @@ class DSINIT(enum.IntEnum):
     lRetryPCOffset	= 50
 
 def dsInitIdToEnum(dsInitId):
-    if dsInitId not in set(item.value for item in DSINIT):
+    if dsInitId not in DSINIT._value2member_map_:
         return dsInitId
     return DSINIT(dsInitId)
 

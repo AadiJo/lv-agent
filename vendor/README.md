@@ -29,6 +29,7 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
 18. `pylabview/LVmisc.py`: an extended-precision number that is 0, infinite or at the end of its range took 16384 divisions
     of a 4932-digit decimal, 18 s for a VI with a few of them. The loop now compares instead of making an integer each time.
 19. `vi2aixml.py` finds the VI names in an Express VI's instance from their end, not with a pattern tried at each byte.
+20. The name tables are read once per process, and pylabview looks a code up in its enum instead of building a set of it.
 
 `pywin32/` is from the PyPI wheel of pywin32 312 for Python 3.14, cut down to what `lv` loads: `pythoncom`, `pywintypes`,
 `win32com.client` and `win32com.server`, and the Python files of `win32/lib`.
