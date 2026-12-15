@@ -8,6 +8,7 @@ r"""Times every lv command and checks that a faster lv still gives the same resu
 Options: --lv ROOT   the lv-agent folder to measure (default: the one this file is in)
          --step N    files: every Nth VI only      --runs N   cli: repeat N times, the median counts (3)
          --no-labview   cli: only the commands that work on files
+         --first        cli: delete what lv keeps of VIs it has read (bundles, install.json) before each command
 
 Run it with vendor\labview-mcp\tools\pylabview\runtime\python.exe. DIR must be a scratch folder: `cli` writes VIs there and
 opens them in LabVIEW. With LabVIEW open, `cli` gives warm times, without one each command starts its own.
@@ -32,6 +33,11 @@ KINDS = (".vi", ".ctl", ".vim", ".vit", ".lvclass", ".lvlib")
 
 def sha(data):
     return hashlib.sha256(data.encode("utf8", "surrogatepass") if isinstance(data, str) else data).hexdigest()[:16]
+
+
+def _python(lv_root):
+    """The runtime of the measured tool: it brings its own pylabview, whatever is on the path."""
+    return lv_root / r"vendor\labview-mcp\tools\pylabview\runtime\python.exe"
 
 
 def corpus(root):
@@ -117,10 +123,12 @@ def worker(root, out, lv_root, every, k, n):
 def files(root, out, lv_root, every):
     t, n = time.perf_counter(), min(16, os.cpu_count() // 2)
     parts = [out.with_suffix(f".{k}") for k in range(n)]
-    jobs = [subprocess.Popen([sys.executable, __file__, "worker", str(root), str(p), str(k), str(n), "--lv", str(lv_root), "--step", str(every)])
-            for k, p in enumerate(parts)]
-    if any([j.wait() for j in jobs]):
-        raise SystemExit("a worker failed")
+    with tempfile.TemporaryDirectory() as cache:              # empty: "extract" is a first read, the steps after it are not
+        env = {**os.environ, "LABVIEWMCP_CACHE_DIR": cache}
+        jobs = [subprocess.Popen([str(_python(lv_root)), __file__, "worker", str(root), str(p), str(k), str(n), "--lv", str(lv_root), "--step", str(every)], env=env)
+                for k, p in enumerate(parts)]
+        if any([j.wait() for j in jobs]):
+            raise SystemExit("a worker failed")
     res = {k: r for p in parts for k, r in json.loads(p.read_text(encoding="utf8")).items()}
     for p in parts:
         p.unlink()
@@ -173,9 +181,8 @@ def script(work, project, labview, lv_root):
 
 
 def _tool(lv_root, *args, env=None):
-    python = lv_root / r"vendor\labview-mcp\tools\pylabview\runtime\python.exe"
     t = time.perf_counter()
-    r = subprocess.run([str(python), str(lv_root / "lv.py"), *map(str, args)], capture_output=True, env=env)
+    r = subprocess.run([str(_python(lv_root)), str(lv_root / "lv.py"), *map(str, args)], capture_output=True, env=env)
     return time.perf_counter() - t, r.returncode, (r.stdout + r.stderr).decode("utf8", "replace")
 
 
@@ -192,7 +199,7 @@ def _result(f, lv_root):
     return sha(f.read_bytes())
 
 
-def cli(root, out, lv_root, runs, labview):
+def cli(root, out, lv_root, runs, labview, first):
     project, work = root / "project", root / "project" / "bench"
     cache = root / "cache"                                    # grep's texts: the first run has to be a first run
     res, times = {}, {}
@@ -224,9 +231,13 @@ def cli(root, out, lv_root, runs, labview):
         shutil.rmtree(cache, ignore_errors=True)
         for name, args, made in script(work, project, labview, lv_root):
             env = {**os.environ, "LOCALAPPDATA": str(cache)} if args[0] == "grep" else None
+            if first:
+                kept = Path(os.environ["LOCALAPPDATA"], "lv-agent")
+                shutil.rmtree(kept / "bundles", ignore_errors=True)
+                (kept / "install.json").unlink(missing_ok=True)
             took, code, said = _tool(lv_root, *args, env=env)
             times.setdefault(name, []).append(took)
-            got = {"exit": code, "said": re.sub(r"\d+\.\d s\b", "N s", said.replace(str(root), "ROOT")), **{f.name: _result(f, lv_root) for f in made}}
+            got = {"exit": code, "said": re.sub(r"\d+\.\d+ s\b", "N s", said.replace(str(root), "ROOT")), **{f.name: _result(f, lv_root) for f in made}}
             if n == 0:
                 res[name] = got
             elif got != res[name]:
@@ -264,7 +275,7 @@ def compare(old, new):
 
 
 def main(argv):
-    opt = {"--lv": str(REPO), "--step": "1", "--runs": "3", "--no-labview": False}
+    opt = {"--lv": str(REPO), "--step": "1", "--runs": "3", "--no-labview": False, "--first": False}
     args = []
     while argv:
         a = argv.pop(0)
@@ -281,7 +292,7 @@ def main(argv):
         case ["worker", root, out, k, n]:
             return worker(Path(root), Path(out), lv_root, int(opt["--step"]), int(k), int(n))
         case ["cli", root, out]:
-            return cli(Path(root).resolve(), Path(out), lv_root, int(opt["--runs"]), not opt["--no-labview"])
+            return cli(Path(root).resolve(), Path(out), lv_root, int(opt["--runs"]), not opt["--no-labview"], opt["--first"])
         case ["compare", old, new]:
             return compare(old, new)
     print(__doc__)
