@@ -69,8 +69,12 @@ BIG = 60_000  # characters; a read longer than this prints the outline instead
 sys.path[:0] = [str(HERE), str(ENGINE), str(VENDOR / "scripts")]
 os.environ.setdefault("LABVIEWMCP_TARGET_BITNESS", "64")
 os.environ.setdefault("LABVIEWMCP_CACHE_DIR", str(CACHE))
+import lvheap  # noqa: E402
 import lvkeep  # noqa: E402
 import lvtext  # noqa: E402
+import worker  # noqa: E402
+
+lvheap.run_pylabview = worker._inproc_pylabview  # no second python per VI, whoever extracts one
 
 
 class Fail(Exception):
@@ -87,9 +91,6 @@ def win(path):
 
 def _engine(module, argv):
     """Run the vendored script's main(argv). Returns (exit code, stdout, stderr)."""
-    import lvheap
-    import worker
-    lvheap.run_pylabview = worker._inproc_pylabview  # no second python per VI
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
@@ -180,8 +181,30 @@ def from_compact(text, vi):
 # ---- LabVIEW, on demand ---------------------------------------------------------------------------------------------
 
 def _labview_pids():
-    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq LabVIEW.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout
-    return {int(m) for m in re.findall(r'^"LabVIEW\.exe","(\d+)"', out, re.M | re.I)}
+    """The processes named LabVIEW.exe, from the system's own list: `tasklist` takes 0.2 s each time."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):  # PROCESSENTRY32W
+        _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD), ("heap", ctypes.c_size_t),
+                    ("module", wintypes.DWORD), ("threads", wintypes.DWORD), ("parent", wintypes.DWORD),
+                    ("priority", wintypes.LONG), ("flags", wintypes.DWORD), ("exe", wintypes.WCHAR * 260)]
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    for f in (kernel.Process32FirstW, kernel.Process32NextW):
+        f.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    snap = kernel.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
+    if snap == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    pids, e = set(), Entry(size=ctypes.sizeof(Entry))
+    more = kernel.Process32FirstW(snap, ctypes.byref(e))
+    while more:
+        if e.exe.lower() == "labview.exe":
+            pids.add(e.pid)
+        more = kernel.Process32NextW(snap, ctypes.byref(e))
+    kernel.CloseHandle(snap)
+    return pids
 
 
 def _windows(pids):
@@ -544,9 +567,6 @@ def _shown(ref):
 def _windows_from(live, draft, to):
     """Write `draft` to `to` with what `live` says of its windows: where the panel and the diagram are on the screen,
     their size, how far they are scrolled, the scroll bars. False when the file cannot be written."""
-    import lvheap
-    import worker
-    lvheap.run_pylabview = worker._inproc_pylabview
 
     def take(ours, theirs, tags, before):
         for tag in tags:
@@ -776,10 +796,7 @@ def outline(root):
 
 def _ctl_text(ctl):
     """A type definition as text: the type that its users get."""
-    import lvheap
     import vi2aixml
-    import worker
-    lvheap.run_pylabview = worker._inproc_pylabview
     if not ctl.is_file():
         raise Fail(f"no such file: {ctl}")
     tree, _, why = vi2aixml._ctl_typedef(str(ctl))
@@ -842,9 +859,6 @@ def patch_constants(vi, changed, new_xml, out):
     """Write new constant values into a copy of the VI and touch nothing else, so the layout stays as drawn.
     False when one of them cannot be found or encoded; the caller then rebuilds."""
     import aixml2vi
-    import lvheap
-    import worker
-    lvheap.run_pylabview = worker._inproc_pylabview
     full = _elements(ET.fromstring(lvtext.PI.sub("", new_xml)))
     with tempfile.TemporaryDirectory() as tmp:
         main = lvheap.extract(str(vi), tmp)
@@ -1035,9 +1049,6 @@ def patch_comments(lv, vi, added, reworded, removed, out):
     """Add, reword and remove diagram comments in a copy of the VI and touch nothing else, so the layout stays as
     drawn. Returns (what it did, notes), or None when it cannot."""
     import aixml2vi
-    import lvheap
-    import worker
-    lvheap.run_pylabview = worker._inproc_pylabview
     spots = _spots(lv, vi, added) if added else []
     if spots is None:
         return None
@@ -1155,9 +1166,6 @@ def _settle(lv, draft):
     LabVIEW's next save changes the text. Here LabVIEW saves the draft once, and the calls get the uids of the text
     back, in the heap and in the link table that names them. Returns the file to go on with: the draft as it was when
     that does not come out as the same code."""
-    import lvheap
-    import worker
-    lvheap.run_pylabview = worker._inproc_pylabview
     saved = draft.with_name(draft.name.replace(".lv-draft", ".lv-draft2"))
     shutil.copyfile(draft, saved)
     try:
@@ -1219,7 +1227,6 @@ def _callers(vi):
 
 def _is_global(vi):
     import aixml2vi
-    import lvheap
     el = lvheap.Bundle(aixml2vi._extract_callee(str(vi))).main.find("LVSR/Section/Instrument")
     return el is not None and el.get("Type") == "Global"
 
