@@ -242,6 +242,16 @@ def _off_taskbar(users, up):
                 user.ShowWindow(wintypes.HWND(h), 0)
 
 
+def _full_speed():
+    """Keep this process on the fast cores. After some 2 s Windows moves a program without a window of its own to the
+    efficiency cores, which take twice as long."""
+    import ctypes
+    kernel = ctypes.windll.kernel32
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    # ProcessPowerThrottling: version 1, the execution speed is ours to say, and it is not throttled
+    kernel.SetProcessInformation(ctypes.c_void_p(kernel.GetCurrentProcess()), 4, (ctypes.c_uint32 * 3)(1, 1, 0), 12)
+
+
 def _kill(pids):
     for pid in pids:
         subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
@@ -2041,6 +2051,7 @@ def cmd_merge(args, opt):
 
 def main(argv):
     sys.stdout.reconfigure(encoding="utf8")
+    _full_speed()
     if not argv or argv[0] in ("-h", "--help") or f"cmd_{argv[0]}" not in globals():
         print(__doc__.strip())
         return 0 if argv and argv[0] in ("-h", "--help") else 2
