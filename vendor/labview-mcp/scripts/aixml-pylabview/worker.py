@@ -26,7 +26,6 @@ import os
 import sys
 import threading
 import time
-import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _CODE = {}          # script path -> (mtime, code object)
@@ -94,6 +93,7 @@ def _inproc_pylabview(args, timeout=120):
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 box["code"] = _exec_main(script, args)
         except BaseException:   # noqa: BLE001 - reported like a crashed subprocess
+            import traceback  # lv-agent patch: slow to load, seldom needed
             err.write(traceback.format_exc())
             box["code"] = 1
 
@@ -164,6 +164,7 @@ def serve():
                 except SystemExit as ex:
                     code = _exit_code(ex)
                 except BaseException:   # noqa: BLE001 - a script's crash is its answer
+                    import traceback
                     traceback.print_exc()
                     code = 1
         finally:

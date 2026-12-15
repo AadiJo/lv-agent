@@ -41,6 +41,7 @@ open is used as it is and is left open, and its windows stay where they are.
 import contextlib
 import copy
 import hashlib
+import html
 import io
 import json
 import os
@@ -52,11 +53,9 @@ import tempfile
 import threading
 import queue
 import time
-import traceback
 import xml.etree.ElementTree as ET
 import zlib
 from pathlib import Path
-from xml.sax.saxutils import escape
 
 HERE = Path(__file__).resolve().parent
 VENDOR = HERE / "vendor" / "labview-mcp"
@@ -89,6 +88,11 @@ def win(path):
 
 # ---- the engine: labview-mcp's reader and composer, called in this process ------------------------------------------
 
+def _attr(s):
+    """Text for an XML attribute in double quotes."""
+    return html.escape(s, quote=False).replace('"', "&quot;")
+
+
 def _engine(module, argv):
     """Run the vendored script's main(argv). Returns (exit code, stdout, stderr)."""
     out, err = io.StringIO(), io.StringIO()
@@ -98,6 +102,7 @@ def _engine(module, argv):
         except SystemExit as e:
             code = worker._exit_code(e)
         except Exception as e:  # a construct the engine trips over, worth one line and not a traceback
+            import traceback  # here and below: slow to load, seldom needed
             at = traceback.extract_tb(e.__traceback__)[-1]
             print(f"{type(e).__name__}: {e} ({Path(at.filename).name}:{at.lineno})", file=err)
             code = 1
@@ -129,6 +134,7 @@ def compose(full_xml, vi, old=None, wishes=None, relayout=False):
             if "UNSUPPORTED" in str(e):
                 raise
             if os.environ.get("LV_DEBUG"):
+                import traceback
                 traceback.print_exc()
             why = e
         finally:
@@ -553,7 +559,7 @@ def _helper(name, **places):
         CACHE.mkdir(parents=True, exist_ok=True)
         text = src.read_text(encoding="utf8")
         for k, x in places.items():
-            text = text.replace(f"@{k}@", escape(x, {'"': "&quot;"}))
+            text = text.replace(f"@{k}@", _attr(x))
         compose(from_compact(text, vi), vi)
     return vi
 
@@ -725,7 +731,6 @@ def _same(x, y):
 
 
 def _unxml(s):
-    import html
     return html.unescape(s).strip()
 
 
@@ -812,7 +817,7 @@ def _ctl_text(ctl):
     tree, _, why = vi2aixml._ctl_typedef(str(ctl))
     if tree is None or not (kind := vi2aixml.aixml_type(tree)):
         raise Fail(f"cannot read {ctl.name}: {why or 'it is a custom control and no type definition, it gives its users no type'}")
-    return f'<Typedef _name="{escape(ctl.name, {chr(34): "&quot;"})}" type="{escape(kind, {chr(34): "&quot;"})}"/>\n'
+    return f'<Typedef _name="{_attr(ctl.name)}" type="{_attr(kind)}"/>\n'
 
 
 def _text(p):
@@ -1201,6 +1206,7 @@ def _settle(lv, draft):
             draft, saved = saved, draft
     except (Fail, RuntimeError, ValueError, OSError):         # the draft is good as it is, only its uids are not LabVIEW's
         if os.environ.get("LV_DEBUG"):
+            import traceback
             traceback.print_exc()
     finally:
         _drop(saved)
@@ -1387,6 +1393,7 @@ def _tidy(lv, draft, sized):
             return tidy
     except Fail:                                              # the layout is a nicety, the code is not
         if os.environ.get("LV_DEBUG"):
+            import traceback
             traceback.print_exc()
     _drop(tidy)
     return draft
@@ -2027,7 +2034,7 @@ def cmd_merge(args, opt):
         # A side that changed nothing: the file of the other side is the merge, with its look and layout.
         whole = ours if not lvmerge.changes(b, t) else theirs if not lvmerge.changes(b, o) else None
         text, clashes = lvmerge.merge(b, o, t)
-        text = text.replace(f'_name="{escape(ours.name)}"', f'_name="{escape(v.name)}"', 1)  # ours may be a copy out of git
+        text = text.replace(f'_name="{html.escape(ours.name, quote=False)}"', f'_name="{html.escape(v.name, quote=False)}"', 1)  # ours may be a copy out of git
         if whole or v != here:
             draft = v.with_name(f"{v.stem}.lv-draft.vi")
             shutil.copyfile(whole or ours, draft)
