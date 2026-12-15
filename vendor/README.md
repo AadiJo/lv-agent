@@ -34,6 +34,7 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
 22. `lvheap.extract` keeps what pylabview made of a VI in `%LOCALAPPDATA%\lv-agent\bundles`, 300 MB at most, found by the VI's
     bytes, its file name and the version of pylabview: the next read, layout or compose of the same VI does not parse it again.
 23. `worker.py` loads `traceback` only when it has to show one.
+24. `aixml2vi.py` splits a large table in one step where nothing in it is nested or quoted, and packs each value of it once.
 
 `pywin32/` is from the PyPI wheel of pywin32 312 for Python 3.14, cut down to what `lv` loads: `pythoncom`, `pywintypes`,
 `win32com.client` and `win32com.server`, and the Python files of `win32/lib`.

@@ -2505,12 +2505,18 @@ def _quote_end(s, open_, nested):
     return None
 
 
+_LITERAL_MARK = re.compile(r'["\[\]{}]')
+_LITERAL_STEP = re.compile(r"[\[\]{},]")
+
+
 def split_items(s):
     """Top-level items of a literal's inside, QUOTE-AWARE: an item in double quotes comes back
     as a Verbatim without its quotes, and a quoted element of a NESTED list is skipped whole, so
     a comma or bracket inside it is not structure at this level either. The same rule as the run
     tool's ComValues.SplitItems: until 2026-11-05 the composer split `[",,"]` into three items
     while a run took it as one string."""
+    if not _LITERAL_MARK.search(s):      # lv-agent patch: a plain row of numbers, up to a million of them
+        return s.split(",")
     items, i = [], 0
     while True:
         k = i
@@ -2546,6 +2552,10 @@ def split_items(s):
                 break
             elif c == ",":
                 at_elem = True
+            else:                        # lv-agent patch: nothing counts before the next of these
+                step = _LITERAL_STEP.search(s, j)
+                j = step.start() if step else len(s)
+                continue
             j += 1
         items.append(s[i:j])
         if j >= len(s):
@@ -2569,7 +2579,7 @@ def parse_literal(s):
     inner = s[1:-1]
     if inner == "":
         return []
-    return [parse_literal(x) for x in split_items(inner)]
+    return [parse_literal(x) if "[" in x else x for x in split_items(inner)]
 
 
 def _bad_literal(tree, value, why):
@@ -2627,9 +2637,17 @@ def _flat(tree, value):
                 raise _bad_literal(tree, value, "%r where a list of %d dimension(s) belongs" % (v, depth))
             if len(v) != shape[0]:
                 raise _bad_literal(tree, value, "ragged - rows of %d and %d items" % (shape[0], len(v)))
+            if depth == 1 and (compound or list not in map(type, v)):
+                return v
             return [x for item in v for x in leaves(item, depth - 1, shape[1:])]
-        return "".join(struct.pack(">i", d).hex().upper() for d in dims) + \
-            "".join(_flat(elem, x) for x in leaves(vals, ndims, dims))
+        items, head = leaves(vals, ndims, dims), "".join(struct.pack(">i", d).hex().upper() for d in dims)
+        if compound:
+            return head + "".join(_flat(elem, x) for x in items)
+        done = {}                        # lv-agent patch: the same number comes many times in a large table
+        for x in items:
+            if (type(x), x) not in done:
+                done[type(x), x] = _flat(elem, x)
+        return head + "".join([done[type(x), x] for x in items])
     if isinstance(value, list):
         raise _bad_literal(tree, value, "a list where a scalar belongs")
     if t in ENUM_BASE.values():
