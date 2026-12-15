@@ -35,6 +35,7 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
     bytes, its file name and the version of pylabview: the next read, layout or compose of the same VI does not parse it again.
 23. `worker.py` loads `traceback` only when it has to show one.
 24. `aixml2vi.py` splits a large table in one step where nothing in it is nested or quoted, and packs each value of it once.
+25. The composer lists the folder of its 4700 parts once per process and reads each part once.
 
 `pywin32/` is from the PyPI wheel of pywin32 312 for Python 3.14, cut down to what `lv` loads: `pythoncom`, `pywintypes`,
 `win32com.client` and `win32com.server`, and the Python files of `win32/lib`.

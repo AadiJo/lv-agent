@@ -2998,15 +2998,31 @@ def load_pane_geometry():
     return geo
 
 
+@functools.lru_cache(None)
+def _part_names(d):
+    """lv-agent patch: the folder holds 4700 parts, and a compose asks for them by prefix many times."""
+    return sorted(f for f in os.listdir(d) if f.endswith(".xml"))
+
+
+@functools.lru_cache(None)
+def _part_bytes(path):
+    """The part, None when there is no such file."""
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
 class Parts:
     def __init__(self, d):
         self.d = d
 
     def get(self, key):
-        p = os.path.join(self.d, key.replace("/", "__").replace(".", "_") + ".xml")
-        if not os.path.exists(p):
+        part = _part_bytes(os.path.join(self.d, key.replace("/", "__").replace(".", "_") + ".xml"))
+        if part is None:
             return None
-        root = ET.parse(p).getroot()
+        root = ET.fromstring(part)
         types = list(root.find("types"))
         # A part harvested before 2026-10-10 may carry its DONOR's type ids inside a typedef's
         # inline type (lvheap.Bundle._inline); composed from, it yields a VI whose typedef points
@@ -3037,10 +3053,8 @@ class Parts:
         return heap, types, root.get("source")
 
     def clean(self, key):
-        p = os.path.join(self.d, key.replace("/", "__").replace(".", "_") + ".xml")
-        with open(p, encoding="utf-8") as f:
-            head = f.read(600)
-        return 'clean="1"' in head
+        part = _part_bytes(os.path.join(self.d, key.replace("/", "__").replace(".", "_") + ".xml"))
+        return 'clean="1"' in part.decode("utf-8")[:600]
 
 
 class Diagram:
@@ -14442,8 +14456,7 @@ class Composer:
 
     def _keys(self, prefix):
         pre = prefix.replace("/", "__").replace(".", "_")
-        return sorted(f[:-4].replace("__", "/") for f in os.listdir(self.parts.d)
-                      if f.startswith(pre) and f.endswith(".xml"))
+        return sorted(f[:-4].replace("__", "/") for f in _part_names(self.parts.d) if f.startswith(pre))
 
     # A FRONT-PANEL label is as wide as LabVIEW draws its text plus 3-4 px - 296 labels of NI's
     # examples, the panel font being the diagram's (LabVIEW.ini FPFont "0" 13, Segoe UI). The donor's
