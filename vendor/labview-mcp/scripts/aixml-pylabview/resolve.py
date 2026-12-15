@@ -56,6 +56,8 @@ ANCHORS = (("<vilib>", "vi.lib"), ("<userlib>", "user.lib"), ("<instrlib>", "ins
 # an XControl is a library too: its members call each other by `X.xctl:Member.vi`, as NI's
 # exporter and the reader write them (the XControl sweep, 2026-10-22)
 OWNER_EXT = (".lvlib", ".lvclass", ".xctl")
+VI_EXT = (".vi", ".vim", ".vit")
+INDEXED_EXT = VI_EXT + OWNER_EXT + (".llb",)
 # the item types an .xctl lists its VIs under, beside a library's plain "VI"
 XCTL_VI_TYPES = ("VI", "Method VI", "Property VI", "Ability VI")
 
@@ -407,6 +409,54 @@ def _stamp(locations, chosen):
     return tuple(out)
 
 
+def _listing(d, depth=None):
+    """[folder, its write time, names of its VIs, owners and .llb files] for d and the folders below it, in the
+    order os.walk(d) gives them. lv-agent patch: the write times, for _install_listing."""
+    out, todo = [], [(d, 0)]
+    while todo:
+        path, level = todo.pop()
+        subs, names = [], []
+        scratch = os.path.basename(path).lower() == "labviewmcp"
+        try:
+            written = os.stat(path).st_mtime_ns     # before the names: a change in between shows next time
+            with os.scandir(path) as entries:
+                for e in entries:
+                    if e.is_dir():
+                        if (depth is None or level < depth) and not e.is_symlink() \
+                                and not (scratch and e.name.lower() in Resolver.SCRATCH_DIRS):
+                            subs.append((e.path, level + 1))
+                    elif e.name.lower().endswith(INDEXED_EXT):
+                        names.append(e.name)
+        except OSError:
+            continue
+        out.append([path, written, names])
+        todo += reversed(subs)
+    return out
+
+
+def _install_listing(key, roots):
+    """_listing of every root of the installation. lv-agent patch: kept on disk for the next process, good while no folder
+    in it was written since - adding, deleting or renaming a file writes its folder."""
+    cache = os.path.join(os.path.dirname(llb_cache_root()), "install.json")
+    try:
+        with open(cache, encoding="utf-8") as f:
+            was, listing = json.load(f)
+        if was == key and all(os.stat(path).st_mtime_ns == written for path, written, _names in listing):
+            return listing
+    except (OSError, ValueError):
+        pass
+    listing = [folder for d in roots for folder in _listing(d)]
+    part = "%s.%d" % (cache, os.getpid())
+    try:
+        os.makedirs(os.path.dirname(cache), exist_ok=True)
+        with open(part, "w", encoding="utf-8") as f:
+            json.dump([key, listing], f)
+        os.replace(part, cache)
+    except OSError:
+        pass
+    return listing
+
+
 class Resolver:
     def __init__(self, lv_root=None, addons_root=None):
         self.lv_root = lv_root or _CONFIGURED["lv_root"] or labview_root()
@@ -457,8 +507,7 @@ class Resolver:
         got = _INSTALL_INDEX.get(key)
         if got is None or time.monotonic() - got[0] > INSTALL_INDEX_SECONDS:
             files, owners, llbs = {}, {}, []
-            for anchor, d in self.roots:
-                self._walk(d, files, owners, llbs=llbs)
+            self._sort(_install_listing(repr(key), [d for _anchor, d in self.roots]), files, owners, llbs)
             got = (time.monotonic(), files, owners, llbs)
             _INSTALL_INDEX[key] = got
         self._files, self._owners, self._llbs = got[1], got[2], got[3]
@@ -473,19 +522,18 @@ class Resolver:
 
     @staticmethod
     def _walk(d, files, owners, depth=None, llbs=None):
-        base = d.rstrip(os.sep).count(os.sep)
-        for dirpath, dirnames, filenames in os.walk(d):
-            if os.path.basename(dirpath).lower() == "labviewmcp":
-                dirnames[:] = [n for n in dirnames if n.lower() not in Resolver.SCRATCH_DIRS]
-            if depth is not None and dirpath.count(os.sep) - base >= depth:
-                dirnames[:] = []
-            for f in filenames:
+        Resolver._sort(_listing(d, depth), files, owners, llbs)
+
+    @staticmethod
+    def _sort(listing, files, owners, llbs=None):
+        for dirpath, _time, names in listing:
+            for f in names:
                 low = f.lower()
-                if low.endswith((".vi", ".vim", ".vit")):
+                if low.endswith(VI_EXT):
                     files.setdefault(low, []).append(os.path.join(dirpath, f))
                 elif low.endswith(OWNER_EXT):
                     owners.setdefault(low, []).append(os.path.join(dirpath, f))
-                elif low.endswith(".llb") and llbs is not None:
+                elif llbs is not None:
                     llbs.append(os.path.join(dirpath, f))
 
     def _in_llbs(self, name, llbs):
