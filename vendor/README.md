@@ -26,6 +26,8 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
 15. `vi2aixml.py` reads a comment tied to an object as a `FreeLabel` with `about="uid"`, so an edit keeps it.
 16. An edited VI keeps the old place, size and scroll position of the diagram window.
 17. An array constant still shows as many elements after an edit.
+18. `pylabview/LVmisc.py`: an extended-precision number that is 0, infinite or at the end of its range took 16384 divisions
+    of a 4932-digit decimal, 18 s for a VI with a few of them. The loop now compares instead of making an integer each time.
 
 `pywin32/` is from the PyPI wheel of pywin32 312 for Python 3.14, cut down to what `lv` loads: `pythoncom`, `pywintypes`,
 `win32com.client` and `win32com.server`, and the Python files of `win32/lib`.
