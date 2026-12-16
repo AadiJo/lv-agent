@@ -328,10 +328,10 @@ def cmd_grep(args, opt):
         if not p.exists():
             raise Fail(f"no such file: {p}")
         files += [p] if p.is_file() else files_in(p, ".vi", ".ctl")
-    texts = lvproject.texts(files)
+    texts = lvproject.texts(files, pattern)
     shown, hits, lines = 0, 0, 0
     for f in files:
-        found = [(l.strip(), m) for l in texts[f].splitlines() if (m := pattern.search(l.strip()))]
+        found = [(l.strip(), m) for l in texts.get(f, "").splitlines() if (m := pattern.search(l.strip()))]
         if not found:
             continue
         hits, lines = hits + 1, lines + len(found)
@@ -347,7 +347,7 @@ def cmd_grep(args, opt):
         if len(found) > 10:
             print(f"  and {len(found) - 10} more lines")
         shown += min(len(found), 10) + 1
-    unread = [f.name for f in files if not texts[f]]
+    unread = [f.name for f in files if texts.get(f) == ""]      # the others that are missing hold no hit for sure
     print(f"{lines} line(s) in {hits} of {len(files)} file(s), {time.perf_counter() - t:.1f} s"
           + (f"; not readable: {', '.join(unread[:5])}{f' and {len(unread) - 5} more' if len(unread) > 5 else ''}" if unread else ""))
     return 0 if hits else 1
@@ -422,7 +422,7 @@ COMMANDS = {
     "grep": Command(cmd_grep, (), ("--files",)),
     "diff": Command(cmd_diff),
     "merge": Command(cmd_merge, ("-o",)),
-    "_texts": Command(lambda args, opt: lvproject.read_list(*map(Path, args)), least=2),  # for lvproject.texts
+    "_help": Command(lambda args, opt: lvproject.serve(), least=0),  # for lvproject.texts
 }
 
 

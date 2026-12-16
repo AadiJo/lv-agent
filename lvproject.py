@@ -2,16 +2,19 @@
 import contextlib
 import hashlib
 import json
+import marshal
 import os
 import re
 import subprocess
 import sys
-import tempfile
+import threading
 import zlib
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 import lvfile
+import lvkept
+import lvskip
 import lvtext
 from lvfile import CACHE, HERE, Fail, beside, is_working_copy
 from lvtext import Compact
@@ -60,56 +63,147 @@ def text(p: Path) -> Compact:
     return _type_text(p) if p.suffix.lower() == ".ctl" else lvtext.to_compact(lvfile.read(p), p)
 
 
-def texts(files: Iterable[Path]) -> dict[Path, str]:
-    """path -> its text, "" for a file that cannot be read. Texts are kept per project until the file changes; a first
-    pass over a large project reads in several processes."""
-    files = list(files)
-    if not files:
+type State = tuple[int, int]        # of a file: size and write time
+
+
+def _state(file: str | Path) -> State:
+    s = os.stat(file)
+    return s.st_size, s.st_mtime_ns
+
+
+def _load(store: Path, stamp: tuple) -> dict:
+    """What _save kept there, nothing when that was under another stamp."""
+    with contextlib.suppress(OSError, ValueError, EOFError, TypeError, zlib.error):
+        made_by, kept = marshal.loads(zlib.decompress(store.read_bytes()))
+        if made_by == stamp:
+            return kept
+    return {}
+
+
+def _save(store: Path, stamp: tuple, kept: dict) -> None:
+    store.parent.mkdir(parents=True, exist_ok=True)
+    part = store.with_suffix(f".{os.getpid()}")
+    part.write_bytes(zlib.compress(marshal.dumps((stamp, kept)), 1))
+    try:
+        part.replace(store)
+    except OSError:                 # another grep has it open
+        part.unlink()
+
+
+def texts(files: Iterable[Path], pattern: re.Pattern[str]) -> dict[Path, str]:
+    """path -> its text, for each file whose text can hold a match, "" for one that cannot be read. Texts are kept per
+    project until the file changes, and so is what lvskip saw in the files."""
+    states = {f: _state(f) for f in files}
+    if not states:
         return {}
-    at = root(Path(os.path.commonpath([f.parent for f in files])))
-    # a VI's text holds the types of the typedefs it uses, and its form is the engine's
-    stamp = hashlib.sha1(repr(sorted((str(f), f.stat().st_size, f.stat().st_mtime_ns)
-                                     for f in [*files_in(at, ".ctl"), HERE / "lvtext.py", lvfile.ENGINE / "vi2aixml.py"])).encode()).hexdigest()
+    at = root(Path(os.path.commonpath([f.parent for f in states])))
     store = CACHE / "texts" / (hashlib.sha1(os.path.normcase(str(at)).encode()).hexdigest()[:16] + ".z")
-    kept = {}
-    with contextlib.suppress(Exception):
-        kept = json.loads(zlib.decompress(store.read_bytes()))
-        kept = kept["texts"] if kept["stamp"] == stamp else {}
-    key = lambda f: f"{f.stat().st_size} {f.stat().st_mtime_ns}"
-    todo = [f for f in files if kept.get(str(f), [None])[0] != key(f)]
+    # a VI's text holds the types of the typedefs it uses, and its form is the engine's
+    own = lvkept.own(),
+    stamp = *own, [(str(f), _state(f)) for f in files_in(at, ".ctl")]
+    kept: dict[str, tuple[State, str]] = _load(store, stamp)
+    todo = [f for f, state in states.items() if kept.get(str(f), (None,))[0] != state]
     if todo:
-        got = {}
-        if len(todo) < 24:
-            for f in todo:
-                with contextlib.suppress(Fail):
-                    got[str(f)] = text(f)
-        else:
-            with tempfile.TemporaryDirectory() as tmp:
-                n = min(16, max(1, (os.cpu_count() or 4) - 2), len(todo) // 8)
-                jobs = []
-                for i in range(n):
-                    lst, out = Path(tmp) / f"{i}.txt", Path(tmp) / f"{i}.json"
-                    lst.write_text("\n".join(map(str, todo[i::n])), encoding="utf8")
-                    jobs.append((out, subprocess.Popen([sys.executable, str(HERE / "lv.py"), "_texts", str(lst), str(out)],
-                                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)))
-                for out, job in jobs:
-                    job.wait()
-                    with contextlib.suppress(Exception):
-                        got |= json.loads(out.read_text(encoding="utf8"))
-        for f in todo:
-            kept[str(f)] = [key(f), got.get(str(f), "")]
-        store.parent.mkdir(parents=True, exist_ok=True)
-        store.write_bytes(zlib.compress(json.dumps({"stamp": stamp, "texts": kept}).encode(), 1))
-    return {f: kept[str(f)][1] for f in files}
+        import resolve
+        with _Helpers() as helpers:
+            seen_store = store.with_suffix(".seen")
+            seen: dict[str, tuple[State, tuple]] = _load(seen_store, own)     # marshal knows no Seen, only its fields
+            new, unread = False, tuple(lvskip.Seen(False))
+
+            def looks(files: Iterable[str], panel_only: bool) -> dict[str, lvskip.Seen]:
+                nonlocal new
+                now = {f: _state(f) for f in files}
+                left = [f for f, state in now.items() if f not in seen or seen[f][0] != state or seen[f][1][2] is None and not panel_only]
+                new |= bool(left)
+                parts = [(panel_only, left[i:i + 64]) for i in range(0, len(left), 64)]
+                for (_, part), found in zip(parts, helpers.do("look", parts, 3), strict=True):
+                    seen.update((f, (now[f], s)) for f, s in zip(part, found or [unread] * len(part), strict=True))
+                return {f: lvskip.Seen(*seen[f][1]) for f in now}
+
+            possible = lvskip.possible(map(str, todo), pattern, resolve.Resolver().roots, looks)
+            todo = sorted((f for f in todo if str(f) in possible), key=lambda f: states[f], reverse=True)    # large ones first
+            if new:
+                _save(seen_store, own, seen)
+            got = helpers.do("text", [str(f) for f in todo], 2)
+        if todo:
+            kept |= {str(f): (states[f], t or "") for f, t in zip(todo, got, strict=True)}
+            _save(store, stamp, kept)
+    return {f: kept[str(f)][1] for f, state in states.items() if kept.get(str(f), (None,))[0] == state}
 
 
-def read_list(names: Path, out: Path) -> None:
-    """What one process of texts() does: read the files that `names` lists into `out`."""
-    got = {}
-    for f in names.read_text(encoding="utf8").splitlines():
-        with contextlib.suppress(Exception):
-            got[f] = text(Path(f))
-    out.write_text(json.dumps(got), encoding="utf8")
+def _do(task: str, job):
+    """One job of _Helpers: the text of a file, "" when it cannot be read, or what lvskip sees in some files."""
+    if task == "look":
+        panel_only, files = job
+        return [tuple(lvskip.look(f, panel_only)) for f in files]
+    try:
+        return str(text(Path(job)))
+    except Exception:
+        return ""
+
+
+class _Helpers:
+    """Processes that do jobs for texts(). They start when there is enough to do, and end with the `with` block."""
+
+    def __init__(self):
+        self._idle: list[subprocess.Popen[bytes]] = []
+
+    def __enter__(self) -> "_Helpers":
+        return self
+
+    def __exit__(self, *_) -> None:
+        for p in self._idle:
+            p.kill()                                # it waits for a job. To let each one end by itself takes 0.5 s
+        for p in self._idle:
+            p.communicate()
+
+    def do(self, task: str, jobs: list, few: int) -> list:
+        """The answer to each job, None when it ended its process. A `few` jobs are done right here when no process is
+        there yet."""
+        if not jobs or len(jobs) <= few and not self._idle:
+            return [_do(task, job) for job in jobs]
+        answers: list = [None] * len(jobs)
+        left = list(reversed([*enumerate(jobs)]))
+
+        def feed() -> None:
+            worker = None
+            while True:
+                try:
+                    i, job = left.pop()
+                except IndexError:
+                    break
+                if not worker:
+                    try:
+                        worker = self._idle.pop()
+                    except IndexError:
+                        worker = subprocess.Popen([sys.executable, str(HERE / "lv.py"), "_help"], stdin=subprocess.PIPE,
+                                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                assert worker.stdin and worker.stdout
+                marshal.dump((task, job), worker.stdin)
+                worker.stdin.flush()
+                try:
+                    answers[i] = marshal.load(worker.stdout)
+                except EOFError:                    # the next job gets another process
+                    worker.communicate()
+                    worker = None
+            if worker:
+                self._idle.append(worker)
+
+        threads = [threading.Thread(target=feed) for _ in range(min(16, max(1, (os.cpu_count() or 4) - 2), len(jobs)))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return answers
+
+
+def serve() -> None:
+    """What a process of _Helpers does: a job from stdin, its answer to stdout, until there are no more."""
+    out = sys.stdout.buffer
+    with open(os.devnull, "w") as sys.stdout, contextlib.suppress(EOFError):
+        while True:
+            marshal.dump(_do(*marshal.load(sys.stdin.buffer)), out)
+            out.flush()
 
 
 def library() -> list[str]:
