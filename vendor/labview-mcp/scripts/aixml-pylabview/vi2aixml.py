@@ -13,6 +13,7 @@ Constant (name, type, value), Node for every primitive the name tables know, and
 between them. What it does not read yet is written as an XML comment naming the heap class,
 so nothing is dropped in silence.
 """
+import contextlib
 import copy
 import html
 import json
@@ -1609,7 +1610,7 @@ class Reader:
         if sec is not None and sec.get("Format") == "bin" and sec.get("File"):
             # pylabview leaves the block BINARY when one record is of a kind it cannot parse -
             # a call into a CLASS (LUnit's Test Case.lvclass:Pass If.vi) was "?" for that
-            data = open(os.path.join(self.b.dir, sec.get("File")), "rb").read()
+            data = lvheap.bundle_file(self.b.main_xml, sec.get("File"))
             for off, tag, name, flag, path in binary_link_records(data):
                 name = ":".join(self._relative_to_caller(name.split(":"), str(flag)))
                 out.setdefault(str(off), {})[tag] = name
@@ -1694,7 +1695,7 @@ class Reader:
                 if s.get("Format") == "bin" and s.get("File")}
         if 0 not in secs:
             return {}
-        idx = open(os.path.join(self.b.dir, secs[0]), "rb").read()
+        idx = lvheap.bundle_file(self.b.main_xml, secs[0])
         count = int.from_bytes(idx[:4], "big")
         names, pos = [], 4
         for _ in range(count):
@@ -1710,7 +1711,7 @@ class Reader:
             f = secs.get(k + 1)
             if not f:
                 continue
-            data = open(os.path.join(self.b.dir, f), "rb").read()
+            data = lvheap.bundle_file(self.b.main_xml, f)
             m = re.search(rb"Ex_Inst_[^\x00-\x1f]{1,120}?\.vi", data)
             if m:
                 out[nm] = m.group(0).decode("mac_roman", "replace")
@@ -1764,7 +1765,7 @@ class Reader:
                     if q and q[-1].lower().endswith(".vim"):
                         return ":".join(q)
                 return None
-            raw = open(os.path.join(b.dir, sec.get("File")), "rb").read()
+            raw = lvheap.bundle_file(b.main_xml, sec.get("File"))
             for s in range(2, len(raw) - 4):
                 n = int.from_bytes(raw[s - 2:s], "big")
                 if not 1 <= n <= 4:
@@ -2876,10 +2877,9 @@ class Reader:
         self.xnode_images = getattr(self, "xnode_images", {})
         for sec in self.b.main.findall("DSIM/Section"):
             if sec.get("Index") is not None and int(sec.get("Index")) in want and sec.get("File"):
-                fn = os.path.join(self.b.dir, sec.get("File"))
-                if os.path.isfile(fn):
-                    with open(fn, "rb") as f:
-                        self.xnode_images.setdefault(node.get("uid"), {})[int(sec.get("Index"))] = f.read().hex().upper()
+                with contextlib.suppress(FileNotFoundError):
+                    data = lvheap.bundle_file(self.b.main_xml, sec.get("File"))
+                    self.xnode_images.setdefault(node.get("uid"), {})[int(sec.get("Index"))] = data.hex().upper()
         self.xnode_nodes = getattr(self, "xnode_nodes", [])
         self.xnode_nodes.append((el, node))
         return el
@@ -5117,7 +5117,7 @@ class Reader:
         if sec is None:
             return ""
         if sec.get("Format") == "bin" and sec.get("File"):
-            data = open(os.path.join(self.b.dir, sec.get("File")), "rb").read()
+            data = lvheap.bundle_file(self.b.main_xml, sec.get("File"))
             n = int.from_bytes(data[:4], "big") if len(data) >= 4 else 0
             return lvheap.value_text(data[4:4 + n])
         # in the station's code page, as LabVIEW wrote it: `Ring repro – Größe` was read back

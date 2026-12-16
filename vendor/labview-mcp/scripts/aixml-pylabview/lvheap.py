@@ -313,13 +313,12 @@ class Taken(str):
         taken.files = files
         return taken
 
-    def write(self, binaries_only=False):
-        """Put the files in the bundle's folder. `binaries_only`: not the XML files and not the icons."""
+    def write(self):
+        """Put the files in the bundle's folder."""
         folder = os.path.dirname(self)
         for name, data in self.files.items():
-            if not binaries_only or not (name.endswith(".xml") or isinstance(data, viread.Icon)):
-                with open(os.path.join(folder, name), "wb") as f:
-                    f.write(data.png() if isinstance(data, viread.Icon) else data)
+            with open(os.path.join(folder, name), "wb") as f:
+                f.write(data.png() if isinstance(data, viread.Icon) else data)
 
 
 def bundle_file(main_xml, name):
@@ -444,15 +443,6 @@ class Bundle:
                          for t in vctp.find("TopLevel")}
         dthp = self.main.find("DTHP/Section/TypeDescSlice")
         self.index_shift = int(dthp.get("IndexShift")) if dthp is not None else 0
-
-    @functools.cached_property
-    def dir(self):
-        """The folder with the files of the bundle. Of one that is in memory, the sections that are binary files go there at
-        the first use: the trees are here, and no reader wants the icons. A folder that is gone stays gone."""
-        folder = os.path.dirname(self.main_xml)
-        if isinstance(self.main_xml, Taken) and os.path.isdir(folder):
-            self.main_xml.write(binaries_only=True)
-        return folder
 
     def _collections(self):
         """SET and MAP types (0x73, 0x74), which pylabview keeps raw (patch ref-family-non-refnum-raw):

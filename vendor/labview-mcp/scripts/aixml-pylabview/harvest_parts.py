@@ -61,8 +61,7 @@ def dsim_images(bundle, ids):
         for sec in blk.findall("Section"):
             i = int(sec.get("Index"))
             if i in ids and i not in out and sec.get("File"):
-                with open(os.path.join(bundle.dir, sec.get("File")), "rb") as f:
-                    out[i] = prefix + f.read().hex().upper()
+                out[i] = prefix + lvheap.bundle_file(bundle.main_xml, sec.get("File")).hex().upper()
     return out
 
 
@@ -87,8 +86,7 @@ def picc_sections(bundle, ids):
     for sec in blk.findall("Section"):
         i = int(sec.get("Index"))
         if i in ids and sec.get("File"):
-            with open(os.path.join(bundle.dir, sec.get("File")), "rb") as f:
-                out[i] = f.read().hex().upper()
+            out[i] = lvheap.bundle_file(bundle.main_xml, sec.get("File")).hex().upper()
     return out
 
 
