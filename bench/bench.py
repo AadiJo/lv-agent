@@ -2,7 +2,8 @@ r"""Times every lv command and checks that a faster lv still gives the same resu
 
   python bench.py corpus  DIR                    copy the corpus: LabVIEW 2026's own examples and this repo's, as one project
   python bench.py files   DIR OUT.json [options] no LabVIEW: read, layout, rebuild and write again every VI, hash each result
-  python bench.py cli     DIR OUT.json [options] the commands an agent runs, one process each: time, output, VIs, pictures
+  python bench.py cli     DIR OUT.json [options] the commands an agent runs, one process each: time, output, VIs, pictures,
+                                                 and what must not happen: edits that are refused, merges that clash
   python bench.py compare OLD.json NEW.json      the differences in results, and a table of the times
 
 Options: --lv ROOT   the lv-agent folder to measure (default: the one this file is in)
@@ -20,6 +21,7 @@ import os
 import re
 import shutil
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
@@ -50,6 +52,13 @@ def corpus(root):
     (project / "bench.lvproj").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<Project Type="Project" LVVersion="26008000">\n'
                                           '\t<Item Name="My Computer" Type="My Computer"/>\n</Project>\n', encoding="utf8")
     print(len(list(project.rglob("*.vi"))), "VIs in", project)
+
+
+def _resource(vi):
+    """The VI's bytes without the padding after the end of the resource file, which depends on the time. The header names
+    the place and the size of the last part, the map of the resources."""
+    data = vi.read_bytes()
+    return data[:sum(struct.unpack(">II", data[16:24]))]
 
 
 # ---- files: every VI through the parser, the layout code, the packer and the composer --------------------------------
@@ -84,13 +93,11 @@ def _one(vi):
             return Path(tmp, "new.vi").read_bytes()
 
     def compose(full, old=None):
-        """The VI's bytes without the padding that _new_size puts after the end."""
         with tempfile.TemporaryDirectory() as tmp:
-            lv._new_size = lambda vi: None
             new = Path(tmp) / "a" / "b" / "c" / vi.name       # the composer looks for callees two folders up: not among the
             new.parent.mkdir(parents=True)                    # copies of the other workers
             said = lv.compose(full, new, old)
-            return repr(said).encode() + new.read_bytes()
+            return repr(said).encode() + _resource(new)
 
     with tempfile.TemporaryDirectory() as tmp:
         step("extract", lambda: extract(tmp)[1])
@@ -123,9 +130,10 @@ def worker(root, out, lv_root, every, k, n):
 def files(root, out, lv_root, every):
     t, n = time.perf_counter(), min(16, os.cpu_count() // 2)
     parts = [out.with_suffix(f".{k}") for k in range(n)]
+    # The workers are those of the measured tool, as only its own bench knows its functions: OUT.json is what versions share.
     with tempfile.TemporaryDirectory() as cache:              # empty: "extract" is a first read, the steps after it are not
         env = {**os.environ, "LABVIEWMCP_CACHE_DIR": cache}
-        jobs = [subprocess.Popen([str(_python(lv_root)), __file__, "worker", str(root), str(p), str(k), str(n), "--lv", str(lv_root), "--step", str(every)], env=env)
+        jobs = [subprocess.Popen([str(_python(lv_root)), str(lv_root / "bench/bench.py"), "worker", str(root), str(p), str(k), str(n), "--lv", str(lv_root), "--step", str(every)], env=env)
                 for k, p in enumerate(parts)]
         if any([j.wait() for j in jobs]):
             raise SystemExit("a worker failed")
@@ -150,12 +158,16 @@ def script(work, project, labview, lv_root):
     yield "read small -o", ["read", scale, "-o", work / "out.xml"], [work / "out.xml"]
     yield "read big", ["read", big], []
     yield "read big --outline", ["read", big, "--outline"], []
+    yield "read --under", ["read", scale, "--under", "4"], []
+    yield "read no such file", ["read", work / "none.vi"], []
     yield "grep first run", ["grep", "Multiply", project, "--files"], []
     yield "grep again", ["grep", "Multiply", project, "--files"], []
+    yield "grep lines", ["grep", "Multiply", work], []
     yield "find node", ["find", "Multiply"], []
     yield "find VI", ["find", "Simple Error Handler.vi"], []
     yield "diff files", ["diff", scale, work / "changed.vi"], []
     yield "diff big", ["diff", big, work / "big2.vi"], []
+    yield "write --no-check", ["write", rebuilt, work / "unchecked.vi", "--no-check"], [work / "unchecked.vi"]
     if not labview:
         return
     yield "write new", ["write", x, work / "new.vi"], [work / "new.vi"]
@@ -175,9 +187,120 @@ def script(work, project, labview, lv_root):
     yield "layout space", ["layout", work / "new.vi", "space 200,0 20,0"], [work / "new.vi"]
     yield "refresh", ["refresh", work / "new.vi"], []
     yield "merge", ["merge", scale, work / "changed.vi", scale, "-o", work / "merged.vi"], [work / "merged.vi"]
+    yield from _placement(work, lv_root)
+    yield from _refusals(work, lv_root)
+    yield from _merges(work, lv_root)
     yield "big: layout list", ["layout", big], []
     yield "big: see --diagram", ["see", big, "--diagram", "-o", work / "bigd.png"], [work / "bigd.png"]
     yield "big: write in place", ["write", work / "bigedit.xml", big, "--replace"], [big]
+
+
+def _edit(lv_root, work, name, *changes, of="laid.vi"):
+    """A copy `name`.vi of a VI and its text with the changes, (pattern, replacement): (name.xml, name.vi). Tunnels have
+    the uids that LabVIEW gave them, so a change that names one is a pattern."""
+    x, v = work / f"{name}.xml", work / f"{name}.vi"
+    shutil.copyfile(work / of, v)
+    _tool(lv_root, "read", v, "-o", x)
+    text = x.read_text(encoding="utf8")
+    for old, new in changes:
+        text, n = re.subn(old, new, text)
+        assert n == 1, f"{name}: {n} of {old!r} in {text}"
+    x.write_text(text, encoding="utf8")
+    return x, v
+
+
+def _placement(work, lv_root):
+    """Where new code and comments go, and the operations of lv layout."""
+    shutil.copyfile(work / "new.vi", work / "laid.vi")
+    _tool(lv_root, "write", work / "scale.xml", work / "laid.vi", "--replace")
+    node = '<Node _name="Increment" uid="41" {} inputs="x:7" outputs="x+1"/>'
+    after = lambda where: (r'outputs="x\*y"/>', r"\g<0>" + node.format(where))
+    out = ('mode="index" in="7"', 'mode="index" in="41"')
+    said = '<FreeLabel comment="twice\\\\0Aas much" {}/>'
+    for name, changes in {
+        "near": [after('near="7"')], "below": [after('below="7"')],
+        "push right": [after('near="7" push="right"'), out], "push down": [after('below="7" push="down"'), out],
+        "comment near": [("</VI>", said.format('near="4"') + "</VI>")],
+        "comment with code": [after('near="7"'), ("</VI>", said.format("") + "</VI>")],
+        "new control": [("</VI>", '<Control _name="gain" type="double" uid="60" value="1"/></VI>')],
+    }.items():
+        x, v = _edit(lv_root, work, name, *changes)
+        yield f"write {name}", ["write", x, v, "--replace"], [v]
+    x, v = _edit(lv_root, work, "comment reworded", ("twice", "three times"), of="comment near.vi")
+    yield "write comment reworded", ["write", x, v, "--replace"], [v]
+    x, v = _edit(lv_root, work, "comment removed", (r"\s*<FreeLabel [^>]*>", ""), of="comment near.vi")
+    yield "write comment removed", ["write", x, v, "--replace"], [v]
+    x, v = _edit(lv_root, work, "relayout", after(""))
+    yield "write --relayout", ["write", x, v, "--replace", "--relayout"], [v]
+    x, v = _edit(lv_root, work, "unchanged")
+    yield "write no change", ["write", x, v, "--replace"], [v]
+    for name, *ops in (("move", "move 7 400,200"), ("route", "route 2 300"), ("panel", "panel 1 60,90"), ("clean", "clean"),
+                       ("two", "space 0,0 40,40", "route 2")):
+        v = work / f"layout {name}.vi"
+        shutil.copyfile(work / "laid.vi", v)
+        yield f"layout {name}", ["layout", v, *ops, "-o", v.with_suffix(".png")], [v, v.with_suffix(".png")]
+
+
+def _refusals(work, lv_root):
+    """Edits that must not go in: the VI stays as it was, and no working copy stays beside it."""
+    x, v = _edit(lv_root, work, "broken", (r'(uid="7" inputs="\w:)\d+', r"\1"))
+    yield "write broken", ["write", x, v, "--replace"], [v]
+    yield "write without --replace", ["write", x, v], [v]
+    x, v = _edit(lv_root, work, "unknown", ('_name="Multiply"', '_name="No Such Node"'))
+    yield "write unknown node", ["write", x, v, "--replace"], [v]
+    x, v = _edit(lv_root, work, "nowhere", (r'outputs="x\*y"/>', r'\g<0><Node _name="Increment" uid="41" near="999" inputs="x:7" outputs="x+1"/>'))
+    yield "write near nothing", ["write", x, v, "--replace"], [v]
+    yield "layout no such object", ["layout", v, "move 999 0,0"], [v]
+    # a VI and one that calls it
+    _edit(lv_root, work, "callee")
+    (work / "caller.xml").write_text('''<VI _name="caller.vi">
+ <Control _name="list" type="array{double}" uid="1" value="[]"/>
+ <Control _name="error in" type="cluster{bool.status,int32.code,string.source}" uid="4" value="[false,0,]"/>
+ <Call target="callee.vi" uid="2" inputs="in:1,error in:4" outputs="out,error out"/>
+ <Indicator _name="scaled" type="array{double}" uid="3" value="[]" in="2.out"/>
+ <Indicator _name="error out" type="cluster{bool.status,int32.code,string.source}" uid="5" value="[false,0,]" in="2.error out"/>
+</VI>
+''', encoding="utf8")
+    yield "write caller", ["write", work / "caller.xml", work / "caller.vi"], [work / "caller.vi"]
+    increment = (r'outputs="x\*y"/>', r'\g<0><Node _name="Increment" uid="41" inputs="x:7" outputs="x+1"/>')
+    x, v = _edit(lv_root, work, "callee", increment)
+    yield "write callee", ["write", x, v, "--replace"], [v, work / "caller.vi"]
+    shutil.copyfile(v, work / "callee.ok.vi")
+    x, _ = _edit(lv_root, work, "callee", ('_name="in" type="array{double}"', '_name="in" type="array{string}"'),
+                 (r'inputs="y:(\d+),x:\d+"', r'inputs="y:\1,x:\1"'), of="callee.ok.vi")
+    yield "write breaks its caller", ["write", x, v, "--replace"], [v, work / "caller.vi"]
+    yield "check folder", ["check", work / "caller.vi", v, work / "broken.vi"], []
+    yield "write two, one bad", ["write", work / "unknown.xml", work / "bad.vi", work / "scale.xml", work / "good.vi"], [work / "bad.vi", work / "good.vi"]
+    (work / "endless.xml").write_text('''<VI _name="endless.vi">
+ <Constant type="bool" uid="1" value="false"/>
+ <Structure _name="While Loop" uid="2" count="2.value">
+  <Tunnel _id="In1" uid="3" in="1"/>
+  <Condition uid="4" value="stop" inputs="value:3"/>
+ </Structure>
+</VI>
+''', encoding="utf8")
+    _tool(lv_root, "write", work / "endless.xml", work / "endless.vi")
+    yield "run endless", ["run", work / "endless.vi", "--seconds", "1"], []
+    yield "run no such control", ["run", v, "gain=1"], []
+    yield "run no such probe", ["run", v, "--probe", "999"], []
+
+
+def _merges(work, lv_root):
+    three, four, more = (_edit(lv_root, work, n, c) for n, c in (
+        ("three", ('uid="3" value="2"', 'uid="3" value="3"')), ("four", ('uid="3" value="2"', 'uid="3" value="4"')),
+        ("more", (r'outputs="x\*y"/>', r'\g<0><Node _name="Increment" uid="41" inputs="x:7" outputs="x+1"/>'))))
+    for x, v in (three, four, more):
+        _tool(lv_root, "write", x, v, "--replace")
+    base, (_, three), (_, four), (_, more) = work / "laid.vi", three, four, more
+    yield "merge both", ["merge", base, three, more, "-o", work / "both.vi"], [work / "both.vi"]
+    yield "merge conflict", ["merge", base, three, four, "-o", work / "clash.vi"], [work / "clash.vi", work / "clash.merge.xml"]
+    git = lambda *a, **kw: subprocess.run(["git", "-C", str(work), *a], check=True, capture_output=True, **kw).stdout
+    for name, theirs in (("git", more), ("git clash", four)):     # the state in which `git merge` leaves a binary file
+        v = work / f"{name}.vi"
+        shutil.copyfile(three, v)
+        blobs = [git("hash-object", "-w", str(f)).decode().strip() for f in (base, three, theirs)]
+        git("update-index", "--index-info", input="".join(f"100644 {b} {n}\t{v.name}\n" for n, b in enumerate(blobs, 1)).encode())
+        yield f"merge from {name}", ["merge", v], [v, v.with_suffix(".merge.xml")]
 
 
 def _tool(lv_root, *args, env=None):
@@ -186,8 +309,9 @@ def _tool(lv_root, *args, env=None):
     return time.perf_counter() - t, r.returncode, (r.stdout + r.stderr).decode("utf8", "replace")
 
 
-def _result(f, lv_root):
-    """A file as something that two runs can share: a VI by its text, as LabVIEW writes dates into it, a PNG by its pixels."""
+def _result(f, lv_root, labview):
+    """A file as something that two runs can share: a PNG by its pixels, a VI by its text and by where everything is on it,
+    as LabVIEW writes dates into it."""
     if not f.exists():
         return "not there"
     if f.suffix == ".png":
@@ -195,7 +319,7 @@ def _result(f, lv_root):
         im = Image.open(f).convert("RGB")
         return f"{im.size} {sha(im.tobytes())}"
     if f.suffix == ".vi":
-        return sha(_tool(lv_root, "read", f)[2])
+        return f"text {sha(_tool(lv_root, 'read', f)[2])}" + (f", layout {sha(_tool(lv_root, 'layout', f)[2])}" if labview else "")
     return sha(f.read_bytes())
 
 
@@ -237,7 +361,8 @@ def cli(root, out, lv_root, runs, labview, first):
                 (kept / "install.json").unlink(missing_ok=True)
             took, code, said = _tool(lv_root, *args, env=env)
             times.setdefault(name, []).append(took)
-            got = {"exit": code, "said": re.sub(r"\d+\.\d+ s\b", "N s", said.replace(str(root), "ROOT")), **{f.name: _result(f, lv_root) for f in made}}
+            got = {"exit": code, "said": re.sub(r"\d+\.\d+ s\b", "N s", said.replace(str(root), "ROOT")), **{f.name: _result(f, lv_root, labview) for f in made},
+                   "left behind": sorted(f.name for f in work.iterdir() if ".lv-" in f.name or f.name.startswith("lv-"))}
             if n == 0:
                 res[name] = got
             elif got != res[name]:
