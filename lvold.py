@@ -2,6 +2,7 @@
 written to a file and never handed to LabVIEW. No LabVIEW here."""
 import copy
 import json
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import lvfile  # noqa: F401  first: it sets the path to the engine
@@ -9,6 +10,14 @@ from lvdiagram import Box, Heap, put, rect
 from lvfile import opened
 import harvest_parts
 import lvheap
+
+
+def heap_id(text: str) -> int:
+    """The number in a heap's "TypeID(n)"."""
+    if (m := lvheap.TYPEID_RE.fullmatch(text)) is None:
+        raise ValueError(f"not a type id: {text!r}")
+    return int(m.group(1))
+
 
 DRAWN = "cosm", "multiCosm", "bigMultiCosm"                   # pictures, frames and lines
 
@@ -30,6 +39,9 @@ class Old:
         with opened(vi) as f:
             r = f.reader()
             root = r.read()
+            if r.b.fp is None or r.b.bd is None:
+                raise ValueError(f"{vi.name} has no front panel or no block diagram")
+            fp, bd = r.b.fp, r.b.bd
             vi2aixml.set_typedef_ctls(root, r.b.main, str(vi))
             self.shift, self.pages = {}, {}
             self.controls = self.cut(r.b)
@@ -38,27 +50,27 @@ class Old:
             self.ctls = {target(p): (p, r.b.tree(r.b.flat_of_consolidated(int(p.find("TypeDesc").get("TypeID")))))
                          for p in r.b.main.iter("VICC")}
             self.decorations = self.drawn(r.b)
-            full = {e.get("uid"): e for e in r.b.bd.iter("SL__arrayElement") if len(e)}
+            full = {e.get("uid"): e for e in bd.iter("SL__arrayElement") if len(e)}
             self.arrows = {u: (self.part(r.b, a), a.find("attachedObject").get("uid")) for u, e in full.items()
                            if e.get("class") == "label" and e.find("attachment") is not None
                            and (a := full.get(e.find("attachment").get("uid"))) is not None and a.find("attachedObject") is not None}
             self.pictures = {}                                # uid of a diagram -> what is drawn on it, uid -> picture
-            for d in r.b.bd.iter():
+            for d in bd.iter():
                 for p in d.find("zPlaneList") or () if d.get("class") == "diag" else ():
                     if p.get("class") in DRAWN and p.find("partID") is None:
                         self.pictures.setdefault(d.get("uid"), {})[p.get("uid")] = self.part(r.b, p)
-            calls = [n for n in r.b.bd.iter("SL__arrayElement") if n.get("class") == "polyIUse" and n.find("connectorTM") is not None]
-            self.calls = {n.get("uid"): r.b.heap_type_tree(int(lvheap.TYPEID_RE.fullmatch(n.findtext("connectorTM")).group(1))) for n in calls}
+            calls = [n for n in bd.iter("SL__arrayElement") if n.get("class") == "polyIUse" and n.find("connectorTM") is not None]
+            self.calls = {n.get("uid"): r.b.heap_type_tree(heap_id(n.findtext("connectorTM"))) for n in calls}
             self.selectors = {n.get("uid"): (self.part(r.b, n.find("instanceSelector")), harvest_parts.resolve_types(r.b, n.find("instanceSelector")))
                               for n in calls if n.find("instanceSelector") is not None}
             self.polys = {target(p): (p, r.b.tree(r.b.flat_of_consolidated(int(p.find("TypeDesc").get("TypeID")))))
                           for p in r.b.main.iter("VIPV")}
             self.files = {s: (f.folder / s.get("File")).read_bytes() for s in r.b.main.iter("Section") if s.get("File")
                           and (f.folder / s.get("File")).is_file()}
-        self.main = r.b.main
-        self.fp = r.b.fp
-        self.heap = Heap(r.b.bd)
-        self.up = {e: p for p in r.b.bd.iter() for e in p}
+        self.main: ET.Element = r.b.main
+        self.fp: ET.Element = fp
+        self.heap = Heap(bd)
+        self.up = {e: p for p in bd.iter() for e in p}
         self.text = {e.get("uid"): e for e in root.iter() if e.get("uid")}
         self.owner = {t: o[0].get("uid") for t, o in r.term_owner.items() if isinstance(o, tuple)}
         self.terminal = {u: t for t, u in self.owner.items() if self.heap.full.get(t) is not None and self.heap.full[t].get("class") == "fPTerm"}

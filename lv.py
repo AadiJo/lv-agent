@@ -40,6 +40,7 @@ open is used as it is and is left open, and its windows stay where they are.
 """
 import contextlib
 import html
+import io
 import json
 import os
 import re
@@ -435,7 +436,7 @@ def _parse(command, argv):
 
 def _usage(name):
     """The lines about one command in the text at the top of this file."""
-    found = re.search(rf"^  lv {name}\b.*\n(?:   .*\n)*", __doc__, re.M)
+    found = re.search(rf"^  lv {name}\b.*\n(?:   .*\n)*", __doc__ or "", re.M)
     return found[0].rstrip() if found else ""
 
 
@@ -450,13 +451,14 @@ def _full_speed():
 
 
 def main(argv):
-    sys.stdout.reconfigure(encoding="utf8")
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(encoding="utf8")
     _full_speed()
     name, *rest = argv or [""]
     if not (command := COMMANDS.get(name)):
         if name and name not in ("-h", "--help"):
             print(f"no command {name}\n")
-        print(__doc__.strip())
+        print((__doc__ or "").strip())
         return 0 if name in ("-h", "--help") else 2
     if {"-h", "--help"} & set(rest):
         print(_usage(name))

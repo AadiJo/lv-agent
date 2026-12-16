@@ -31,13 +31,13 @@ def run(vi: Path, inputs: list[str], probes: list[str], seconds: float, png: Pat
         except ValueError:
             values[k] = x
     log = CACHE / "probe.txt"
-    tapped = _probe(full, probes) if probes else ""
+    tapped = _probe(full, probes) if probes else None
     target, tap = vi, vi.with_name("lv-tap.vi")
     with Session() as lv:
         if e := lv.errors(vi):
             raise Fail("broken, not run:\n  " + "\n  ".join(e))
         try:
-            if probes:  # a copy with the taps runs instead, next to the original so that its subVIs are found
+            if tapped is not None:  # a copy with the taps runs instead, next to the original so that its subVIs are found
                 target = beside(vi, "probe")
                 log.unlink(missing_ok=True)
                 shutil.copyfile(lvsession.helper_vi("tap", LOG=str(log).replace("\\", r"\5C").replace(":", r"\3A")), tap)

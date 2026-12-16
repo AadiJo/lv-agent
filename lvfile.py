@@ -95,7 +95,7 @@ def compose(text: Full, vi: Path, keep=None) -> tuple[str, list[str]]:
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()):
             src = Path(tmp) / "in.xml"
             src.write_text(text, encoding="utf8")
-            report = aixml2vi.build(str(src), str(vi), keep=keep, reserved={int(u) for u in re.findall(r'\buid="(\d+)"', text)})
+            report = aixml2vi.build(str(src), str(vi), keep=keep, reserved=frozenset(int(u) for u in re.findall(r'\buid="(\d+)"', text)))
     except aixml2vi.Unsupported as e:
         raise Unsupported(f"cannot compose: UNSUPPORTED: {e}") from None
     except Exception as e:

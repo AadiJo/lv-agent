@@ -116,13 +116,14 @@ def pieces(joints: list[int]) -> Iterator[Box]:
             yield Box(min(y, y2) - THICK, min(x, x2) - THICK, max(y, y2) + THICK, max(x, x2) + THICK)
 
 
-def stretch(table: str | None, ends: list[Point], axis: int, line: int, by: int, held: Container[int] = ()) -> tuple[list[Point], str] | None:
+def stretch(table: str | None, ends: list[Point], axis: int, line: int, by: int, held: Container[int] = ()) -> tuple[list[Point], str | None] | None:
     """A wire after a push: what is at or past `line` on `axis` (0 down, 1 right) moved on by `by`, so each piece that
     crosses the line is that much longer. `ends` are the wire's old hotpoints (y, x), the source first. The ends
     numbered in `held` stay where they are, and so does what the wire has level with them.
     Returns (the ends, the table) as they are now, or None for a wire that it cannot lead to those ends."""
     raw = bytes.fromhex(table or "")
-    now = [tuple(v + by * (k == axis and v >= line and i not in held) for k, v in enumerate(p)) for i, p in enumerate(ends)]
+    moved = lambda i, k, v: v + by * (k == axis and v >= line and i not in held)
+    now: list[Point] = [(moved(i, 0, y), moved(i, 1, x)) for i, (y, x) in enumerate(ends)]
     pack = lambda sizes: b"".join(bytes([v]) if v < 255 else bytes([255, v >> 8, v & 255]) for v in sizes)
     step = lambda p, d, size: (p[0] + d[0] * size, p[1] + d[1] * size)
     spot, pieces, last = [ends[0]], [], {}                    # joints; (from, to, direction, length); joint -> end
@@ -143,10 +144,12 @@ def stretch(table: str | None, ends: list[Point], axis: int, line: int, by: int,
         head = raw[:n]
     else:                                                     # a tree, read as wire_tree.walk reads it
         read = wire_tree.parse(table or "")
-        if not read or read[2] is None:
+        if not read:
             return None
         n, codes, sizes, mask, marks = read
         first = wire_tree.starting(mask)
+        if sizes is None or first is None:
+            return None
         j, d, stack = 0, first[0], [(0, first[1:])] if len(first) > 1 else []
         for joint, code in enumerate(codes + [None]):
             if joint >= len(sizes):

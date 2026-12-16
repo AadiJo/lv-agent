@@ -1,0 +1,8 @@
+{
+  "include": ["lv*.py"],
+  "pythonVersion": "3.14",
+  "pythonPlatform": "Windows",
+  "extraPaths": ["vendor/labview-mcp/scripts/aixml-pylabview"],
+  "reportMissingImports": false,
+  "reportMissingModuleSource": false
+}

@@ -10,7 +10,7 @@ from pathlib import Path
 import lvdiagram
 import lvwire
 from lvdiagram import Box, Geometry
-from lvfile import opened
+from lvfile import Fail, opened
 
 OVER = lvwire.THICK    # pixels that two things may share before it counts as an overlap: a wire's own line is over that
 BORDER = 8             # pixels that an object may lie on its structure's border: that is as wide as the border, nothing is cut off
@@ -36,9 +36,12 @@ def scene(vi: Path) -> Scene:
     import vi2aixml
     with opened(vi) as f:
         r = f.reader()
-        s = Scene(r.read(), int(r.b.bd.find("root").get("uid")))
+        if r.b.bd is None:
+            raise Fail(f"{vi.name} has no block diagram")
+        bd = r.b.bd
+        s = Scene(r.read(), int(bd.find("root").get("uid")))
     owner = {u: o for u, o in r.term_owner.items() if o is not vi2aixml.IGNORED}
-    fp = {t.get("uid") for t in r.b.bd.iter("SL__arrayElement") if t.get("class") == "fPTerm"}
+    fp = {t.get("uid") for t in bd.iter("SL__arrayElement") if t.get("class") == "fPTerm"}
     s.terminal = {o[0].get("uid"): int(u) for u, o in owner.items() if u in fp}
     for d in r.diags:
         for sig in d.find("signalList") if d.find("signalList") is not None else ():

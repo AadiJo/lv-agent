@@ -140,7 +140,9 @@ def library() -> list[str]:
 def pane(path: str) -> str:
     """A subVI's terminals as the Call element that uses it."""
     import resolve
-    real = Path(path) if os.path.exists(path) else Path(resolve.materialize(path))
+    if (real := path if os.path.exists(path) else resolve.materialize(path)) is None:
+        raise Fail(f"{path} does not exist")
+    real = Path(real)
     doc = lvtext.parse(lvfile.read(real))
     on = lambda tag: [e for e in doc.iter(tag) if e.get("conIdx")]
     one = lambda e: f"{e.get('_name')} ({(e.get('type') or '')[:70]}{', required' if e.get('connection') == 'required' else ''})"

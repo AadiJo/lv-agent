@@ -63,35 +63,35 @@ class Replacement:
         lv, vi = self._lv, self.vi
         callers = [c for c in lvproject.callers(vi) if lv.errors(c) is None] if lv and rebuilt else []
         found = lv.loaded([vi], state=False) if lv else []
-        if found:
-            self._pin(found)
+        if lv and found:
+            self._pin(lv, found)
         lvfile.new_size(self.draft)
         if was := vi.exists():
             shutil.copy2(vi, self._old)                       # with its date: LabVIEW's cache knows the VI by it
         try:
             os.replace(self.draft, vi)
-            if found:
+            if lv and found:
                 lv.reload(found)
                 lv.compile(vi)
-            if broken := {c.name: e for c in callers if (e := lv.errors(c))}:
+            if lv and (broken := {c.name: e for c in callers if (e := lv.errors(c))}):
                 raise Fail("it would break its callers, nothing written:\n  " + "\n  ".join(f"{n}: {'; '.join(e[:3])}" for n, e in broken.items()))
         except BaseException:
             if was:
                 os.replace(self._old, vi)
-                if found:
+                if lv and found:
                     lv.reload(found)
             raise
         return len(callers)
 
-    def _pin(self, found) -> None:
+    def _pin(self, lv: Session, found) -> None:
         """Give the draft the window place, size and scroll position of the copy that the user has open, so that the
         reload moves nothing on the screen. LabVIEW writes these into a copy of what it has in memory, and the draft
         takes them from there. A draft that cannot take them stays as it is."""
         live, pinned = beside(self.vi, "live"), beside(self.vi, "pinned")
         with contextlib.suppress(Exception):
-            if self._lv.save_shown(found, live) and _windows_from(live, self.draft, pinned) and self._lv.errors(pinned) == self._lv.errors(self.draft):
+            if lv.save_shown(found, live) and _windows_from(live, self.draft, pinned) and lv.errors(pinned) == lv.errors(self.draft):
                 os.replace(pinned, self.draft)
-        self._lv.release()
+        lv.release()
 
 
 def _windows_from(live: Path, draft: Path, to: Path) -> bool:

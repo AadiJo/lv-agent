@@ -155,7 +155,9 @@ def _steps(s, ops):
                 x, y = point(a[1])
                 steps.append(("move", {"uid": int(a[0]), "to": [x, y]}))
             elif what == "route":
-                name, to = re.fullmatch(r"\s*route\s+(.+?)((?:\s+-?\d+(?:,-?\d+)?)*)\s*", op).groups()  # "43.error out 300"
+                if (m := re.fullmatch(r"\s*route\s+(.+?)((?:\s+-?\d+(?:,-?\d+)?)*)\s*", op)) is None:  # "43.error out 300"
+                    raise ValueError
+                name, to = m.groups()
                 if name not in by_name:  # quoted for a shell once too often
                     name = name.replace("\\ ", " ").strip("'\"")
                 w, to = by_name.get(name) or by_name.get(name.partition(".")[0]), to.split()
@@ -313,10 +315,10 @@ def _spots(lv, vi, added):
         below = el.get("below")
         near, parent, anchor, note = el.get("near") or below, heap.full.get(el.get("uid_parent")), None, None
         if near:
-            if known(near) is None or heap.home.get(known(near).get("uid"), (None,))[0] is None:
+            if (k := known(near)) is None or heap.home.get(k.get("uid"), (None,))[0] is None:
                 raise Fail(f'near="{near}": no element {near} on the diagram. Take the uid from lv read. '
                            "A comment beside code that is new too goes in the same write without a near=, then lv layout moves it.")
-            d = heap.home[known(near).get("uid")][0].get("uid")
+            d = heap.home[k.get("uid")][0].get("uid")
             anchor = thing(d, near)
             if not anchor:
                 raise Fail(f'near="{near}": #{near} is a tunnel or a frame. Name a node, a constant, a terminal or a whole structure.')
@@ -336,11 +338,12 @@ def _spots(lv, vi, added):
             if d not in busy:
                 busy[d] = [t[2] for t in room.things] + [p for wire, _ in room.wires for p in lvwire.pieces(at[wire.uid].joints)]
                 # LabVIEW's pixels count from elsewhere than the heap's: an object that has both says by how much
-                both = [known(u) for u, name, _ in room.things if not name.startswith("the label of")]
+                both = [o for u, name, _ in room.things if not name.startswith("the label of") and (o := known(u)) is not None]
                 start[d] = Counter((at[int(o.get("uid"))].y - lvdiagram.rect(o).top, at[int(o.get("uid"))].x - lvdiagram.rect(o).left)
                                    for o in both).most_common(1)[0][0]
-            inside = lambda y, x: not room.walls or (room.walls[0] + 24 <= y and room.walls[1] + 12 <= x
-                                                    and y + h <= room.walls[2] - 12 and x + w <= room.walls[3] - 12)
+            walls = room.walls
+            inside = lambda y, x: not walls or (walls[0] + 24 <= y and walls[1] + 12 <= x
+                                                and y + h <= walls[2] - 12 and x + w <= walls[3] - 12)
             free = lambda y, x: not any(lvdiagram.hits((y, x, y + h, x + w), b, 4) for b in busy[d])
             if anchor:
                 t, l, b, r = anchor
@@ -439,15 +442,15 @@ def _patch_comments(lv, vi, added, reworded, removed, out):
 def _in_place(lv, r, edit, new):
     """Make the draft from the VI with nothing but the changed constants and comments patched in. Returns (what was
     done, notes), or None when that cannot be done: the caller then rebuilds the diagram."""
-    changed, *comments = edit
+    changed, added, reworded, removed = edit
     did, notes = [], []
     if changed:
         if not _patch_constants(r.vi, changed, new, r.draft):
             return None
         did.append(f"{len(changed)} constant(s) changed")
-    if any(comments):
+    if added or reworded or removed:
         with_comments = r.trial()
-        done = lv and _patch_comments(lv, r.draft if changed else r.vi, *comments, with_comments)
+        done = lv and _patch_comments(lv, r.draft if changed else r.vi, added, reworded, removed, with_comments)
         if not done:
             return None
         r.take(with_comments)

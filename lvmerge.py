@@ -561,10 +561,11 @@ def _settings(b, o, t, out, clash):
         if len(k) > 1 and k[1].isdigit() and k[1] not in out.el:
             continue
         v = y.get(k)
-        if z.get(k) != y.get(k) and z.get(k) != x.get(k) and k[0] not in ("linkcheck", "window") and "status=" not in y.get(k, z.get(k)):
+        if z.get(k) != y.get(k) and z.get(k) != x.get(k) and k[0] not in ("linkcheck", "window") and "status=" not in (y[k] if k in y else z[k]):
             if y.get(k) == x.get(k):
                 v = z.get(k)
             elif k[0] == "booleans" and k in z and k in y:           # lists of names
+                v = y[k]
                 names = lambda p, a: set(m[1].split("|")) if (m := re.search(rf'\b{a}="([^"]*)"', p or "")) else set()
                 for a in re.findall(r'\b(\w+)="', v):
                     was, mine, new = (names(d.get(k), a) for d in (x, y, z))

@@ -157,13 +157,15 @@ class Session:
             import pythoncom
             import win32com.client
             pythoncom.CoInitialize()
-            for left in range(20, -1, -1):  # refused while an earlier LabVIEW is still quitting
+            left = 20
+            while True:  # refused while an earlier LabVIEW is still quitting
                 try:
                     app = win32com.client.DispatchEx("LabVIEW.Application")
                     break
                 except pythoncom.com_error:
                     if not left:
                         raise
+                    left -= 1
                     time.sleep(0.5)
             app._FlagAsMethod("GetVIReference")
         except Exception as e:  # reported by the first job
@@ -179,6 +181,7 @@ class Session:
                 box.append(e)
             done.set()
         if app:
+            import pythoncom  # loaded above, when COM started on this thread
             del app
             pythoncom.CoUninitialize()
 

@@ -51,6 +51,8 @@ def bare(tree):
 
 AUTO_GROW = 0x10000000                                        # in a structure's objFlags
 
+type New = tuple[ET.Element, ET.Element, int, int]            # an object with no old place: heap, text, height, width
+
 
 def compose(text: Full, vi: Path, old: Path, wishes=None, relayout=False) -> tuple[str, list[str]]:
     """Build the VI like lvfile.compose, laid out like the VI `old`, with the new objects where `wishes` say (see Keep).
@@ -112,8 +114,9 @@ class Keep:
         for i, t in enumerate(types):
             if not any(e.get("Type") == "TypeDef" for e in t.iter()):
                 types[i] = tree if aixml2vi.type_sig(t) == shape else t
-            elif name and aixml2vi.typedef_inner(t).get("Label") == was.get("_name") and aixml2vi.type_sig(bare(t)) == shape:
-                aixml2vi.typedef_inner(t).set("Label", name)
+            elif name and (inner := aixml2vi.typedef_inner(t)) is not None and inner.get("Label") == was.get("_name") \
+                    and aixml2vi.type_sig(bare(t)) == shape:
+                inner.set("Label", name)
         lvheap.set_typeids(heap, [c.heap_tid(t) for t in types])
         if was.get("_name") != el.get("_name"):
             c._set_label(next(heap.iter("ddo")), name)
@@ -145,10 +148,10 @@ class Keep:
             if was is not None and was.get("class") == "stdClust" and (at := c.cluster_frame(was, self.old.up)):
                 e.set(c.CLUSTER_ORIGIN, "%d,%d" % at)
             was = self.old.heap.full.get(e.get("uid")) if e.get("class") == "indArr" else None
-            pair = [was.findtext(k) for k in ("nRC", "oRC")] if was is not None and was.get("class") == "indArr" else [None]
-            if all(pair) and (at := c.array_frame(was, self.old.up, None)[0]):   # and so do the elements an array shows
+            texts = [was.findtext(k, "") for k in ("nRC", "oRC")] if was is not None and was.get("class") == "indArr" else []
+            if texts and all(texts) and (at := c.array_frame(was, self.old.up, None)[0]):   # and so do the elements an array shows
                 (t, l), (h, w) = at, lvheap.size_of(was)
-                pair = [int(n) for p in pair for n in p.strip("() ").split(",")]
+                pair = [int(n) for p in texts for n in p.strip("() ").split(",")]
                 e.set(c.OWN_PAIR, ",".join(str(n + o) for n, o in zip(pair, (l + w // 2, t + h // 2) * 2)))
         return c.instantiate("", part=(heap, part[1], ""))[0]
 
@@ -196,7 +199,7 @@ class Keep:
         """Place what diagram d holds. `origin` is where d starts in the old VI, None when it is all new. `fits` is how
         far down and right new objects may reach before the structure of d has to grow.
         Returns the size its structure needs, as (bottom, right)."""
-        at, new, old_ones, grown = {}, [], set(), []
+        at, new, old_ones, grown = {}, list[New](), set(), []
         for obj, el in d.placed:
             u = el.get("uid")
             old = self.old.place(u)
@@ -301,7 +304,7 @@ class Keep:
             if lab is None:
                 continue
             was, now = self.old.heap.full.get(to), self.now.full.get(to)
-            to = self.same.get(to) or (to if now is not None and was.get("class") == now.get("class") else None)
+            to = self.same.get(to) or (to if now is not None and was is not None and was.get("class") == now.get("class") else None)
             if to is None:
                 self.c.report.append(f"the arrow of comment {u} left off")
                 continue
@@ -392,7 +395,7 @@ class Keep:
                 self.gaps.setdefault(was.get("uid"), []).append((k, line, by))
         self.asked += 1
 
-    def push(self, d, one, new, at, box, pictures):
+    def push(self, d, one: New, new: list[New], at, box, pictures):
         """Make room for a new object with push= and the new objects that follow it, and place them. A trial with
         all that is past its line far away shows how much room they take."""
         obj, el, h, w = one
@@ -442,7 +445,7 @@ class Keep:
             self.led[id(obj)] = wish
             k, line, y, x = spot
             far = lambda p: abs(p[0] - y) + abs(p[1] - x) + (p[k - 2] < line) * 32768
-        elif to is not None:
+        elif to is not None and wish:
             self.led[id(obj)] = wish
             t, l, b, r = box(to)
             if wish[0] == "below":
@@ -464,12 +467,12 @@ class Keep:
         floor = EDGE if d is not self.c.root else -32768
         others = [box(i) for i in at]
         ys = sorted({y, *(v for q in others for v in (q[2] + 8, q[0] - 8 - h))}, key=lambda v: abs(v - y))[:40]
-        xs = sorted({x, l if to is not None else x, *(v for q in others for v in (q[3] + GAP, q[1] - GAP - w))}, key=lambda v: abs(v - x))[:40]
+        xs = sorted({x, *(v for q in others for v in (q[3] + GAP, q[1] - GAP - w))}, key=lambda v: abs(v - x))[:40]
         inside = lambda p: not fits or p[0] + h <= fits[0] and p[1] + w <= fits[1]
         spots = sorted(((a, b) for a in ys for b in xs if a >= floor and b >= floor), key=lambda p: (not inside(p), far(p)))
-        y, x = next((p for p in spots if not any(hits((p[0], p[1], p[0] + h, p[1] + w), q, 6) for q in others)),
+        free = next((p for p in spots if not any(hits((p[0], p[1], p[0] + h, p[1] + w), q, 6) for q in others)),
                     (under, max(first, EDGE)))
-        at[id(obj)] = [obj, el, y, x, h, w]
+        at[id(obj)] = [obj, el, *free, h, w]
 
     def level_of(self, key, i, at):
         p = self.term_at(key)
@@ -560,25 +563,26 @@ class Keep:
         """Lay out a structure's inside. Returns its height, width and old rectangle."""
         was = self.old.heap.full.get(el.get("uid"))
         ds = self.inner[s.get("uid")]
-        same = old is not None and was is not None and was.get("class") == s.get("class")
-        if same:
+        if old is not None and was is not None and was.get("class") == s.get("class"):
             h, w = old[2] - old[0], old[3] - old[1]
             self.restore(s, was)
             self.showing(s, was, ds)
             origin = old[:2]
+            room = self.room(was, 2), self.room(was, 3)       # the old structure keeps its size while it can
         else:
+            room = None
             places = [p for d in ds for _, e in d.placed if (p := self.old.place(e.get("uid")))]
             h, w = lvheap.size_of(s)
-            origin = (min(p[0] for p in places) - 30, min(p[1] for p in places) - 30) if places else None
+            origin = None
             if places:                                        # put around old code: it stays where it was
+                origin = min(p[0] for p in places) - 30, min(p[1] for p in places) - 30
                 h = w = 0
                 old = (*origin, *origin)
-        (low, tall), (far, wide) = (self.room(was, 2), self.room(was, 3)) if same else ((None, None), (None, None))
         asked = self.asked
-        sizes = [self.diagram(d, origin, (low, far) if same else None) for d in ds]
+        sizes = [self.diagram(d, origin, (room[0][0], room[1][0]) if room else None) for d in ds]
         bottom, right = max(b for b, _ in sizes), max(r for _, r in sizes)
-        if same:
-            h2, w2 = tall(bottom), wide(right)
+        if room:
+            h2, w2 = room[0][1](bottom), room[1][1](right)
             if (h2, w2) != (h, w) and self.asked == asked:
                 self.grew.append(el.get("uid"))
         else:
@@ -627,7 +631,7 @@ class Keep:
             # a tunnel's uid changes when it is rebuilt: an old text's tunnel is known by what feeds it, then by its _id
             uid = uid if uid in self.old.text else there.get(fed(e)) or gone.get((e.get("uid_parent"), e.get("_id")))
             o = self.old.heap.dco(uid) if uid else None
-            o = o if o is not None else self.old.heap.full.get(uid)
+            o = o if o is not None or not uid else self.old.heap.full.get(uid)
             key = next((k for k in self.tunnel_keys(e) if k in self.c.ends), None)
             d = self.now.dco(self.c.ends[key][0]) if key else None
             if d is None or o is None or o.find("termBounds") is None or d.get("uid") in self.done or d not in self.dcos(s):
@@ -635,9 +639,9 @@ class Keep:
             put(d, rect(o, "termBounds"), "termBounds")
             self.done.add(d.get("uid"))
         for pair in self.pairs.get(s.get("uid"), ()):
-            there = [self.old.heap.full.get(n.get("uid")) for n in pair]
-            if all(o is not None and o.get("class") == n.get("class") for o, n in zip(there, pair)):
-                for o, n in zip(there, pair):
+            there = [(o, n) for n in pair if (o := self.old.heap.full.get(n.get("uid"))) is not None and o.get("class") == n.get("class")]
+            if len(there) == len(pair):
+                for o, n in there:
                     self.same_size(n)
                     (h, w), q, left = lvheap.size_of(n), rect(o), n is pair[0]
                     put(n, (q[0], q[1] if left else q[3] - w, q[0] + h, q[1] + w if left else q[3]))
@@ -702,7 +706,7 @@ class Keep:
         u = el.get("uid")
         was = self.old.heap.full.get(self.old.terminal.get(u, u))
         lab = was.find("label") if was is not None else None
-        if lab is None or lab.find("bounds") is None or self.old.text[u].get("_name") != el.get("_name"):
+        if was is None or lab is None or lab.find("bounds") is None or self.old.text[u].get("_name") != el.get("_name"):
             return
         new, now = self.own(self.c, (lab, [])), obj.find("label")
         q, (h0, w0), (h, w) = rect(lab), lvheap.size_of(was), lvheap.size_of(obj)
@@ -726,12 +730,12 @@ class Keep:
                 if d.get("uid") in self.done or d.get("class") in ("lMax", "lpTunConditionDCO"):
                     continue
                 t, l, b, r = rect(d, "termBounds")
-                y = self.far_end(s, d)
-                y = t if y is None else y - (b - t) // 2
+                end = self.far_end(s, d)
+                want = t if end is None else end - (b - t) // 2
                 busy = [rect(o, "termBounds") for o in mine if o is not d and (o.get("uid") in self.done or o.get("class") == "lMax")]
                 busy += [rect(o, "termBounds") for o in self.now.fixed(s).values() if o is not d] + [rect(n) for p in nodes for n in p]
                 free = [k for k in range(top, max(h - (b - t) - 8, top + 1)) if not any(hits((k, l, k + b - t, r), o) for o in busy)]
-                y = min(free, key=lambda k: abs(k - y), default=t)
+                y = min(free, key=lambda k: abs(k - want), default=t)
                 put(d, (y, l, y + b - t, r), "termBounds")
                 self.done.add(d.get("uid"))
             for tdco, cdco in getattr(self.c, "cond_tunnels", []):
@@ -869,7 +873,7 @@ class Keep:
             f = n.find("objFlags") if n is not None and n.get("class") == was.get("class") == "nMux" else None
             if f is not None:                                   # Bundle By Name: 0x40000 shows the path of a name
                 f.text = str(int(f.text) & ~0x40000 | int(was.findtext("objFlags") or 0) & 0x40000)
-            if u not in self.old.calls or n is None or n.get("class") != "iUse" or link is None or link.get("LinkSaveFlag") != "0" \
+            if u not in self.old.calls or n is None or el is None or n.get("class") != "iUse" or link is None or link.get("LinkSaveFlag") != "0" \
                     or target(link) not in self.old.polys or any(el.get(k) != self.old.text[u].get(k) for k in ("target", "instance")):
                 continue
             n.set("class", "polyIUse")
@@ -1002,9 +1006,9 @@ class Keep:
         for s in self.old.heap.bd.iter("SL__arrayElement"):
             if s.get("class") == "signal" and s.find("termList") is not None:
                 ts = [t.get("uid") for t in s.find("termList")]
-                who = [self.old.owner.get(t) for t in ts]
-                at = [hot(self.old.heap, t) for t in ts]
-                if None not in who and None not in at and len(ts) > 1:
+                who = [o for t in ts if (o := self.old.owner.get(t)) is not None]
+                at = [p for t in ts if (p := hot(self.old.heap, t)) is not None]
+                if len(who) == len(at) == len(ts) > 1:
                     home = self.old.heap.home.get(s.get("uid"))
                     gaps = self.gaps.get(home[0].get("uid"), ()) if home and home[0] is not None else ()
                     inner = [i for i, t in enumerate(ts) if self.old.heap.geo.rect(t)[3].startswith("inner:")]
@@ -1022,9 +1026,9 @@ class Keep:
             if s.get("class") != "signal" or s.find("termList") is None:
                 continue
             ends = list(s.find("termList"))
-            who = [label.get(t.get("uid")) for t in ends]
-            at = [hot(self.now, t.get("uid")) for t in ends]
-            if None in who or None in at:
+            who = [k for t in ends if (k := label.get(t.get("uid"))) is not None]
+            at = [p for t in ends if (p := hot(self.now, t.get("uid"))) is not None]
+            if not len(who) == len(at) == len(ends):
                 continue
             best, same = None, old.get(tuple(sorted(who)), ())
             lab = same[0] if len(same) == 1 else None
@@ -1033,8 +1037,8 @@ class Keep:
                     if hit := self.match(one[0], there, who, at):
                         order, off = hit
                         if len(ends) == 2 and any(off):                  # the corners stay where the first end leaves
-                            start = [there[0][k] - at[order[0]][k] for k in (0, 1)]   # them room, else they go with it
-                            end = [at[order[1]][k] - there[1][k] for k in (0, 1)]
+                            start = there[0][0] - at[order[0]][0], there[0][1] - at[order[0]][1]   # them room, else
+                            end = at[order[1]][0] - there[1][0], at[order[1]][1] - there[1][1]       # they go with it
                             table = bend(bend(table, *start, True), *end) or bend(table, *off)
                         # parallel wires between two nodes all fit each other, so the place of the first end decides then
                         far = abs(off[0]) + abs(off[1]), sum(abs(v - w) for v, w in zip(at[order[0]], there[0]))
