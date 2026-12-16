@@ -1,0 +1,174 @@
+"""A picture of a piece of a block diagram, with a red box around what matters in it."""
+from pathlib import Path
+
+import lvkeep
+import lvlayout
+from lvfile import opened, working_copy
+from lvsession import Session
+
+
+def piece(vi: Path, uids: list[str], marks: list[str], to: Path) -> tuple[str | None, list[str]]:
+    """Picture the piece of the diagram that holds `uids`, all of it when there are none, into `to`, with a red box around
+    each of `marks`: (its size and what is marked, notes). None instead of the first when nothing can be shown.
+    The picture is of a copy, in which the structures show the frames that hold these objects."""
+    from PIL import Image, ImageOps
+    notes = []
+    with working_copy(vi, "see") as copy:
+        found, hidden, drawn, unseen, wires, unprinted = _show(copy, list(dict.fromkeys([*uids, *marks])))
+        if unprinted:
+            notes.append(f"LabVIEW leaves these comments out of a printed picture: {', '.join('#' + u for u in unprinted)}. lv read shows their words.")
+        if not found:
+            return None, notes
+        with Session() as lv:
+            lv.see(copy, diagram=to)
+            joints = [a[4] for a in lv.geometry(copy, wires).values()] if wires else []
+            lv.release()
+    # the picture starts where the first object or wire does, a wire is drawn with 3 px around it. Comments that
+    # LabVIEW does not print take room in the picture of one VI and none in another: the picture's size tells which
+    rim = 10 if marks else 0                                  # room for the box around an object at the edge
+    wire = [(y - 3, x - 3, y + 3, x + 3) for j in joints for x, y in zip(j[0::8], j[1::8])]
+    with Image.open(to) as im:
+        span = lambda rs, k: max(r[k + 2] for r in rs) - min(r[k] for r in rs)
+        base = min((drawn + wire, drawn + wire + unseen), key=lambda rs: abs(span(rs, 0) - im.height) + abs(span(rs, 1) - im.width))
+        top, left = min(r[0] for r in base) - rim, min(r[1] for r in base) - rim
+        im = ImageOps.expand(im.convert("RGB"), rim, "white")
+        _sketch(im, [(u, found[u][0][1] - left - 6, found[u][0][0] - top - 6, found[u][0][3] - left + 5, found[u][0][2] - top + 5)
+                     for u in marks if u in found])
+        # around a structure a little, around a small object enough to see what it is wired to
+        edges = [(box, 12 if structure else 90) for u, (box, structure) in found.items() if u in uids]
+        crop = (max(0, min(b[1] - e for b, e in edges) - left), max(0, min(b[0] - e for b, e in edges) - top),
+                min(im.width, max(b[3] + e for b, e in edges) - left), min(im.height, max(b[2] + e for b, e in edges) - top)) if edges else None
+        if crop and crop[0] < crop[2] and crop[1] < crop[3]:
+            # an object that the edge would cut a little off comes in whole
+            box = (crop[1] + top, crop[0] + left, crop[3] + top, crop[2] + left)
+            cut = [r for r in drawn if lvkeep.hits(r, box) and max(box[0] - r[0], box[1] - r[1], r[2] - box[2], r[3] - box[3]) <= 48]
+            crop = (max(0, min([crop[0]] + [r[1] - left - 6 for r in cut])), max(0, min([crop[1]] + [r[0] - top - 6 for r in cut])),
+                    min(im.width, max([crop[2]] + [r[3] - left + 6 for r in cut])), min(im.height, max([crop[3]] + [r[2] - top + 6 for r in cut])))
+        if crop and (crop[0] >= crop[2] or crop[1] >= crop[3]):
+            notes.append("the piece was not found in the picture, this is the whole diagram")
+        elif crop:
+            im = im.crop(crop)
+            marks = [u for u in marks if u in found and lvkeep.hits(found[u][0], (crop[1] + top, crop[0] + left, crop[3] + top, crop[2] + left))]
+        im.save(to)
+        size = im.size
+    if hidden:
+        notes.append(f"not in this picture, they lie in another frame of a structure: {', '.join('#' + u for u in hidden)}. Take a picture of each: lv see {vi.name} --under UID --mark UID")
+    shown = [u for u in marks if u in found]
+    if shown and max(size) > 1400:
+        notes.append(f"the picture is {size[0]}x{size[1]} px and the marked objects are small in it. For a close look take one picture per object: lv see {vi.name} --under UID --mark UID")
+    return f"({size[0]}x{size[1]} px" + (f", red box around {', '.join('#' + u for u in shown)})" if shown else ")"), notes
+
+
+def _show(vi, uids):
+    """Turn the case, sequence and event structures around the elements so that their frames are on show, in the file
+    itself. Two elements in different frames of one structure cannot both show: the first one wins.
+    Returns ({uid: (its rectangle, is it a structure)}, the uids that stay hidden, the rectangles of all that the
+    root diagram draws, the rectangles of the comments that a printed picture leaves out but can leave room for,
+    its wires, the uids of the asked comments that LabVIEW leaves out of a printed picture)."""
+    s = lvlayout.scene(vi)
+    with opened(vi) as f:
+        diagram = f.diagram
+        heap = lvkeep.Heap(diagram)
+        up = {heap.full[c.get("uid")]: e for e in heap.full.values() for c in _under(e, heap.full)}
+        found, hidden, front, unprinted = {}, [], {}, []
+        for uid in uids:
+            e = heap.full.get(str(s.terminal.get(str(uid), uid)))
+            while e is not None and e.get("class") != "diag" and e.find("bounds") is None:
+                e = up.get(e)                                 # a tunnel, a shift register: the structure it belongs to
+            if e is None or e.get("class") == "diag" and int(e.get("uid")) == s.diagram:
+                raise ValueError(f"no element {uid} on the diagram. Take the uid from lv read.")
+            target, at, turn = e, e, {}
+            while at in up:
+                owner = up[at]
+                frames = owner.find("diagramList")
+                if at.get("class") == "diag" and frames is not None and owner.find("dIdx") is not None:
+                    turn[owner] = str([f.get("uid") for f in frames].index(at.get("uid")))
+                at = owner
+            if any(front.get(o, k) != k for o, k in turn.items()):
+                hidden.append(uid)
+                continue
+            front |= turn
+            if target.get("class") == "diag":
+                target = up[target]
+            r, (y, x) = tuple(lvkeep.rect(target)), heap.home[target.get("uid")][1]
+            if target.get("class") == "label" and r != _box(r):
+                unprinted.append(uid)                         # a comment with an arrow handle and corners swapped
+                continue
+            found[uid] = (r[0] + y, r[1] + x, r[2] + y, r[3] + x), target.find("diagramList") is not None
+        if any(o.findtext("dIdx") != k for o, k in front.items()):
+            for o, k in front.items():
+                o.find("dIdx").text = k
+            f.save()
+    wires = [int(w.get("uid")) for w in diagram.findall("root/signalList/SL__arrayElement")]
+    return found, hidden, *_drawn(heap, diagram.find("root")), wires, unprinted
+
+
+def _box(r):
+    """LabVIEW leaves some comments with their corners swapped."""
+    return min(r[0], r[2]), min(r[1], r[3]), max(r[0], r[2]), max(r[1], r[3])
+
+
+def _under(e, full):
+    """The elements with a uid right below e, where they are written out in full."""
+    for c in e:
+        if c.get("uid"):
+            if full[c.get("uid")] is c:
+                yield c
+        else:
+            yield from _under(c, full)
+
+
+def _drawn(heap, root):
+    """The rectangles of all that a printed picture of the diagram shows, and those of the comments with swapped
+    corners: LabVIEW does not print these, but in some VIs it leaves room for them in the picture."""
+    out, unseen = [], []
+
+    def go(e, y, x):
+        e = heap.full.get(e.get("uid"), e)
+        label = e.get("class") == "label"
+        if e.find("bounds") is None or label and int(e.findtext("objFlags") or 0) & 8:
+            return                                            # a hidden label
+        t, l, b, r = lvkeep.rect(e)
+        if label and (t, l, b, r) != _box((t, l, b, r)):
+            t, l, b, r = _box((t, l, b, r))
+            unseen.append((y + t, x + l, y + b, x + r))
+            return
+        if e.get("class") != "sRN":
+            y, x = y + t, x + l
+            if e.get("class") not in ("attachment", "sequenceFrame"):  # LabVIEW leaves old numbers in these
+                out.append((y, x, y + b - t, x + r - l))
+        for c in e:
+            if c.tag == "label" or c.get("class") == "label":
+                go(c, y, x)
+            for term in c if c.tag == "termList" else ():
+                if term.get("class") == "fPTerm":
+                    go(term, y, x)
+                if (ddo := term.find("dco/ddo")) is not None:
+                    go(ddo, y, x)
+    for name in ("zPlaneList", "nodeList"):
+        for e in root.find(name) if root.find(name) is not None else ():
+            go(e, 0, 0)
+    return out, unseen
+
+
+def _sketch(im, boxes, colour=(224, 49, 49), big=4):
+    """Draw a box around each of `boxes` (a name, left, top, right, bottom) as Excalidraw draws one by hand: each side
+    is two strokes that bow a little and miss the corners a little (the line of rough.js). The name decides the
+    strokes, so the same picture comes out each time. Drawn `big` times the size and scaled down, for smooth lines."""
+    import random
+    from PIL import Image, ImageDraw
+    ink = Image.new("L", (im.width * big, im.height * big), 0)
+    pen = ImageDraw.Draw(ink)
+    for name, l, t, r, b in boxes:
+        rnd = random.Random(name)
+        for (x1, y1), (x2, y2) in (((l, t), (r, t)), ((r, t), (r, b)), ((r, b), (l, b)), ((l, b), (l, t))):
+            dx, dy = x2 - x1, y2 - y1
+            for off in (min(2, (abs(dx) + abs(dy)) / 10), min(1, (abs(dx) + abs(dy)) / 20)):
+                j = lambda: rnd.uniform(-off, off)
+                d, bx, by = 0.2 + rnd.random() * 0.2, rnd.uniform(-1, 1) * dy / 100, rnd.uniform(-1, 1) * dx / 100
+                ends = [(x1 + j(), y1 + j()), (bx + x1 + dx * d + j(), by + y1 + dy * d + j()),
+                        (bx + x1 + 2 * dx * d + j(), by + y1 + 2 * dy * d + j()), (x2 + j(), y2 + j())]
+                curve = [tuple(big * sum(w * e[i] for w, e in zip(((1 - q) ** 3, 3 * q * (1 - q) ** 2, 3 * q * q * (1 - q), q ** 3), ends))
+                               for i in (0, 1)) for q in (n / 24 for n in range(25))]
+                pen.line(curve, fill=255, width=round(1.4 * big), joint="curve")
+    im.paste(colour, mask=ink.resize(im.size, Image.LANCZOS))
