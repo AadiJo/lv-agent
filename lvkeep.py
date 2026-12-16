@@ -121,9 +121,9 @@ def compose(text: Full, vi: Path, old: Path, wishes=None, relayout=False) -> tup
     someone drew."""
     try:
         return lvfile.compose(text, vi, Keep(old, wishes))
+    except lvfile.Unsupported:
+        raise
     except Exception as e:
-        if "UNSUPPORTED" in str(e):
-            raise
         if os.environ.get("LV_DEBUG"):
             import traceback
             traceback.print_exc()

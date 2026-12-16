@@ -44,20 +44,15 @@ class CannotRepack(Fail):
     """pylabview cannot put together every VI that it can take apart."""
 
 
-def _engine(module: str, argv: list[str]) -> tuple[int, str, str]:
-    """Run the vendored script's main(argv). Returns (exit code, stdout, stderr)."""
-    out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        try:
-            code = __import__(module).main(argv)
-        except SystemExit as e:
-            code = worker._exit_code(e)
-        except Exception as e:  # a construct the engine trips over, worth one line and not a traceback
-            import traceback  # slow to load, seldom needed
-            at = traceback.extract_tb(e.__traceback__)[-1]
-            print(f"{type(e).__name__}: {e} ({Path(at.filename).name}:{at.lineno})", file=err)
-            code = 1
-    return code or 0, out.getvalue(), err.getvalue()
+class Unsupported(Fail):
+    """The text asks for something that the composer cannot make, however it is laid out."""
+
+
+def _tripped(e: Exception) -> str:
+    """One line and not a traceback about a construct that the engine trips over."""
+    import traceback  # slow to load, seldom needed
+    at = traceback.extract_tb(e.__traceback__)[-1]
+    return f"{type(e).__name__}: {str(e)[:600]} ({Path(at.filename).name}:{at.lineno})"
 
 
 def read(vi: Path) -> Full:
@@ -66,10 +61,19 @@ def read(vi: Path) -> Full:
         raise Fail(f"no such file: {vi}")
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "o.xml"
-        code, so, se = _engine("vi2aixml", [str(vi), str(out)])
-        if code or not (out.exists() or so):
-            raise Fail(f"cannot read {vi.name}: {(se or so).strip()[-600:]}")
-        return Full(out.read_text(encoding="utf8") if out.exists() else so)
+        so, se = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(so), contextlib.redirect_stderr(se):
+            try:
+                import vi2aixml
+                code = vi2aixml.main([str(vi), str(out)])
+            except SystemExit as e:
+                code = worker._exit_code(e)
+            except Exception as e:
+                code = 1
+                print(_tripped(e), file=se)
+        if code or not (out.exists() or so.getvalue()):
+            raise Fail(f"cannot read {vi.name}: {(se.getvalue() or so.getvalue()).strip()[-600:]}")
+        return Full(out.read_text(encoding="utf8") if out.exists() else so.getvalue())
 
 
 def read_type(ctl: Path) -> str:
@@ -85,24 +89,20 @@ def read_type(ctl: Path) -> str:
 
 def compose(text: Full, vi: Path, keep=None) -> tuple[str, list[str]]:
     """Build the VI from its text. `keep` is the lvkeep.Keep that puts an old layout back, see lvkeep.compose.
-    Returns (how it was laid out, what the composer had to leave out)."""
+    Returns (how it was laid out, what the composer had to leave out). Raises Unsupported when the text is at fault."""
     import aixml2vi
-    aixml2vi.Composer.keep = keep
-    aixml2vi.Composer.reserved = {int(u) for u in re.findall(r'\buid="(\d+)"', text)}
     try:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()):
             src = Path(tmp) / "in.xml"
             src.write_text(text, encoding="utf8")
-            code, so, se = _engine("aixml2vi", [str(src), str(vi)])
-    finally:
-        aixml2vi.Composer.keep = None
-    if code or not vi.exists():
-        lines = [l for l in se.splitlines() if l.strip()]
-        why = [l for l in lines if "UNSUPPORTED" in l] or lines[-4:] or ["unknown reason"]
-        raise Fail("cannot compose: " + "\n".join(why))
+            report = aixml2vi.build(str(src), str(vi), keep=keep, reserved={int(u) for u in re.findall(r'\buid="(\d+)"', text)})
+    except aixml2vi.Unsupported as e:
+        raise Unsupported(f"cannot compose: UNSUPPORTED: {e}") from None
+    except Exception as e:
+        raise Fail(f"cannot compose: {_tripped(e)}") from e
     new_size(vi)
-    kept = [l.split(": ", 1)[1] for l in so.splitlines() if l.startswith("layout: ")]
-    return ", ".join(kept) or "auto layout", [l for l in so.splitlines() if re.search(r"not composed|skipped comment|left off|no free spot", l)]
+    kept = [l.removeprefix("layout: ") for l in report if l.startswith("layout: ")]
+    return ", ".join(kept) or "auto layout", [l for l in report if re.search(r"not composed|skipped comment|left off|no free spot", l)]
 
 
 def new_size(vi: Path) -> None:

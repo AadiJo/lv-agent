@@ -3147,10 +3147,9 @@ def class_private_data(tree, search_dirs, resolver=None):
 
 
 class Composer:
-    keep = None                     # lv-agent patch 7: an lvkeep.Keep, set by lv.py
-    reserved = frozenset()          # lv-agent patch 8: the text's own uids; no part may take one before its owner
-
-    def __init__(self, parts_dir):
+    def __init__(self, parts_dir, keep=None, reserved=frozenset()):
+        self.keep = keep                     # lv-agent patch 7: an lvkeep.Keep
+        self.reserved = reserved             # lv-agent patch 8: the text's own uids; no part may take one before its owner
         self.parts = Parts(parts_dir)
         self.skel = os.path.join(parts_dir, "skeleton")
         self.types = lvheap.TypeTable()
@@ -16486,6 +16485,45 @@ def replace_file(src, dst, attempts=40, pause=0.05):
             time.sleep(pause)
 
 
+def build(src, out_vi, *, keep=None, reserved=frozenset(), parts=OWN_PARTS, bundle=None, search=(), target=None,
+          default_pane=None, validating=False, icon=None, rebuild_timeout=120):
+    """Compose the AIXML file `src` into `out_vi` and return the report, a list of lines. Raises Unsupported when the
+    text asks for what the composer cannot make. lv-agent patch 27: this was the second half of main(), which now has
+    the command line only. `keep` and `reserved` are for the Composer, `bundle` is main's --keep."""
+    c = Composer(parts, keep, reserved)
+    if default_pane is not None:
+        c.use_default_pane(default_pane)
+    c.target_major = target
+    c.validating = validating
+    c.icon_png = icon
+    c.search_dirs = [os.path.dirname(os.path.abspath(out_vi))] + list(search)
+    c.caller_file = os.path.abspath(out_vi)   # relative links are computed from the caller FILE
+    c.compose(src)
+    base = os.path.splitext(os.path.basename(out_vi))[0]
+    # the bundle is an implementation detail unless `bundle` names a place for it: 719 left
+    # behind in %TEMP% (50 MB) before this was cleaned up, 2026-10-10
+    bdir = bundle or tempfile.mkdtemp(prefix="aixml2vi_")
+    try:
+        main_xml = c.write(bdir, base)
+        if target is not None:
+            retarget_version(bdir, base, target)
+        # ATOMIC: rebuilt beside the target, then renamed over it. Written in place, a parallel
+        # agent's lvai_exec_state of a CALLER could load this file half-written (a contract stub
+        # replaced by its builder while another builder checks its VI against it, 2026-12-07);
+        # a rename hands LabVIEW either the old file or the new one
+        part = out_vi + ".part~"
+        try:
+            lvheap.rebuild(main_xml, part, timeout=rebuild_timeout)
+            replace_file(part, out_vi)
+        finally:
+            if os.path.exists(part):
+                os.remove(part)
+    finally:
+        if not bundle:
+            shutil.rmtree(bdir, ignore_errors=True)
+    return c.report
+
+
 def main(argv):
     # --labview-root / --addon-locations: the LabVIEW the server works for (issue #99). Set per
     # call, as this runs once per request in the resident worker
@@ -16528,44 +16566,15 @@ def main(argv):
         else:
             args.append(argv[i]); i += 1
     src, out_vi = args
-    c = Composer(parts)
-    if default_pane is not None:
-        c.use_default_pane(default_pane)
-    c.target_major = target
-    c.validating = validating
-    c.icon_png = icon
-    c.search_dirs = [os.path.dirname(os.path.abspath(out_vi))] + search
-    c.caller_file = os.path.abspath(out_vi)   # relative links are computed from the caller FILE
     try:
-        c.compose(src)
+        report = build(src, out_vi, parts=parts, bundle=keep, search=search, target=target, default_pane=default_pane,
+                       validating=validating, icon=icon, rebuild_timeout=rebuild_timeout)
     except Unsupported as ex:
         print("UNSUPPORTED: %s" % ex, file=sys.stderr)
         return 2
-    base = os.path.splitext(os.path.basename(out_vi))[0]
-    # the bundle is an implementation detail unless --keep names a place for it: 719 left
-    # behind in %TEMP% (50 MB) before this was cleaned up, 2026-10-10
-    bdir = keep or tempfile.mkdtemp(prefix="aixml2vi_")
-    try:
-        main_xml = c.write(bdir, base)
-        if target is not None:
-            retarget_version(bdir, base, target)
-        # ATOMIC: rebuilt beside the target, then renamed over it. Written in place, a parallel
-        # agent's lvai_exec_state of a CALLER could load this file half-written (a contract stub
-        # replaced by its builder while another builder checks its VI against it, 2026-12-07);
-        # a rename hands LabVIEW either the old file or the new one
-        part = out_vi + ".part~"
-        try:
-            lvheap.rebuild(main_xml, part, timeout=rebuild_timeout)
-            replace_file(part, out_vi)
-        finally:
-            if os.path.exists(part):
-                os.remove(part)
-    finally:
-        if not keep:
-            shutil.rmtree(bdir, ignore_errors=True)
-    for r in c.report:
+    for r in report:
         print(r)
-    print("wrote %s (%d bytes)%s" % (out_vi, os.path.getsize(out_vi), ", bundle %s" % bdir if keep else ""))
+    print("wrote %s (%d bytes)%s" % (out_vi, os.path.getsize(out_vi), ", bundle %s" % keep if keep else ""))
     return 0
 
 
