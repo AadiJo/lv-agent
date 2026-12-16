@@ -1,9 +1,10 @@
-r"""Checks that `lv grep` leaves out no file that holds a hit: reads every file of a project and asks lvskip for each word
-in the texts, and for one random piece of each word, which files can hold it.
+r"""Checks that `lv grep` leaves out no file that holds a hit: reads every file of a project and asks lvskip which
+files can hold each word in the texts, each two words that follow each other, and one random piece of each phrase.
 
-  python bench\skips.py DIR OUT.json      DIR: a folder with VIs. OUT: each miss, and how many files each word leaves
+  python bench\skips.py DIR OUT.json      DIR: a folder with VIs. OUT: each miss, and how many files each phrase leaves
 
 No LabVIEW. Run it with vendor\labview-mcp\tools\pylabview\runtime\python.exe."""
+import itertools
 import json
 import random
 import re
@@ -21,27 +22,30 @@ def main(folder: Path, out: Path) -> int:
     texts = lvproject.texts(files, re.compile(""))                          # no word to go by: it reads them all
     holders: dict[str, set[str]] = {}
     for f, text in texts.items():
-        for word in lvskip.WORD.findall(text.translate(lvskip.FOLD).lower()):
-            holders.setdefault(word, set()).add(str(f))
+        for phrase in lvskip.PHRASE.findall(text.translate(lvskip.FOLD).lower()):
+            holders.setdefault(phrase, set()).add(str(f))
     anchors = resolve.Resolver().roots
-    reader = lvskip.reader_words(anchors)
+    reader = lvskip.reader_phrases(anchors)
     project = lvskip.Project(map(str, files), anchors, lambda some, panel_only: {f: lvskip.look(f, panel_only) for f in some})
     rng = random.Random(1)
-    asked = set(holders)
-    for word in sorted(w for w in holders if len(w) > 4):
-        start = rng.randrange(len(word) - 3)
-        asked.add(word[start:rng.randint(start + 4, len(word))])
+    asked: dict[str, set[str]] = {}         # phrase -> the files whose text has it, as far as this has seen
+    for phrase, found_in in holders.items():
+        words = phrase.split()
+        start = rng.randrange(max(1, len(phrase) - 3))
+        pieces = {*words, *map(" ".join, itertools.pairwise(words)), phrase[:60].strip(), phrase[start:rng.randint(start + 4, start + 30)].strip()}
+        for piece in pieces:
+            asked.setdefault(piece, set()).update(found_in)
     left: dict[str, int] = {}
     misses: dict[str, list[str]] = {}
-    for word in sorted(asked):
-        if core := lvskip.core(word, reader):
+    for phrase, found_in in sorted(asked.items()):
+        if core := lvskip.core(phrase, reader):
             found = project.holding(core)
-            left[word] = len(found)
-            if missed := set().union(*(h for w, h in holders.items() if word in w)) - found:
-                misses[word] = sorted(missed)
-    out.write_text(json.dumps({"misses": misses, "files that a word leaves": left}, indent=1), encoding="utf8")
-    print(f"{len(files)} files, {sum(not t for t in texts.values())} not readable. {len(asked)} words, {len(left)} of them can leave "
-          f"files out, {len(misses)} leave out a file that holds them")
+            left[phrase] = len(found)
+            if missed := found_in - found:
+                misses[phrase] = sorted(missed)
+    out.write_text(json.dumps({"misses": misses, "files that a phrase leaves": left}, indent=1), encoding="utf8")
+    print(f"{len(files)} files, {sum(not t for t in texts.values())} not readable. {len(asked)} words and phrases, {len(left)} of them can "
+          f"leave files out, {len(misses)} leave out a file that holds them")
     return bool(misses)
 
 

@@ -3,10 +3,11 @@ takes well under a millisecond.
 
 A text that lv reads is made of three things. (1) What is in the file itself, or in a file whose types, terminals or
 class names the reader takes over. (2) Words that the reader knows: XML names, and tables such as the names of functions
-and properties. (3) Numbers. So a file can be left out when a word that the pattern needs is in none of the files behind
-its text, and no word that the reader knows holds it. Each case that this module cannot judge counts as a possible hit.
+and properties. (3) Numbers. So a file can be left out when a phrase that the pattern needs is in none of the files behind
+its text, and nothing that the reader knows holds it. A phrase is letters with single spaces between them, "stop button".
+Each case that this module cannot judge counts as a possible hit.
 
-`bench/skips.py` checks this with each word in the texts of a whole project."""
+`bench/skips.py` checks this with the phrases in the texts of a whole project."""
 import functools
 import html
 import importlib.machinery
@@ -31,12 +32,17 @@ PYLABVIEW = APP / "pylabview"
 # pattern can match over such a joint, so only the rest of its word has to be in a file.
 BEFORE = ("Num Array array c parm graph callByRefNode Void table yet stdGraph x installation caller m p ProbePoint ZL RunProc"
           " Z ff DCO").lower().split()
+# The same with a space in between: words that the reader puts before a name, units, and a tag before its first attribute.
+BEFORE += [f"{w} " for w in ("Error disabled fixed IrDA Bluetooth s m kg Call CaseFrame Condition Constant Control Diagram FixedConst"
+                             " FreeLabel Indicator Left Node Right ShiftReg Structure Tunnel Type Typedef VI").lower().split()]
 AFTER = "i Z waveform E CA P FA HA EA GA PP IA s".lower().split()
 HEX = "abcdef"                  # numbers have these letters, and \0A, one character of the file, can touch what follows
-# A-Z as a-z, with the dotless i of the Mac character set, which the pattern's "i" matches too. The rest is no letter.
-PLAIN = bytes(c + 32 if 65 <= c <= 90 else 105 if c == 0xF5 else c if 97 <= c <= 122 else 10 for c in range(256))
+# A-Z as a-z, with the dotless i of the Mac character set, which the pattern's "i" matches too. Each kind of white space as
+# a space, XML makes one of a line end. The rest is no letter.
+PLAIN = bytes(c + 32 if 65 <= c <= 90 else 105 if c == 0xF5 else c if 97 <= c <= 122
+              else 32 if chr(c).isspace() or c == 0xCA else 10 for c in range(256))
 FOLD = str.maketrans({"\u0130": "i", "\u0131": "i", "\u017f": "s", "\u212a": "k"})
-WORD = re.compile("[a-z]+")
+PHRASE = re.compile("[a-z]+(?: [a-z]+)*")
 VALUE = re.compile(r'(?<!"nodeName"): "(?:[^"\\]|\\.)*"')
 AIXML = re.compile('aixml="([^"]*)"')
 
@@ -44,14 +50,17 @@ AIXML = re.compile('aixml="([^"]*)"')
 # ---- what a pattern needs ---------------------------------------------------------------------------------------
 
 def _needs(items: Iterable) -> Iterator[set[str]]:
-    """Sets of words for a parsed pattern. Each match holds at least one word of every set."""
+    """Sets of phrases for a parsed pattern. Each match holds at least one phrase of every set."""
     run = ""
     for kind, arg in [*items, (None, None)]:
         if kind is op.LITERAL and chr(arg).isascii() and chr(arg).isalpha():
             run += chr(arg).lower()
             continue
+        if kind is op.LITERAL and chr(arg) == " " and run:
+            run = run.rstrip() + " "
+            continue
         if run:
-            yield {run}
+            yield {run.rstrip()}
         run = ""
         if kind is op.SUBPATTERN:
             yield from _needs(arg[3])
@@ -60,27 +69,34 @@ def _needs(items: Iterable) -> Iterator[set[str]]:
         elif kind in (op.MAX_REPEAT, op.MIN_REPEAT, op.POSSESSIVE_REPEAT) and arg[0] > 0:
             yield from _needs(arg[2])
         elif kind is op.BRANCH:
-            # one word of each alternative, the longest says the most
+            # one phrase of each alternative, the longest says the most
             ways = [max((s for s in _needs(way) if len(s) == 1), key=lambda s: len(min(s)), default=None) for way in arg[1]]
             if all(ways):
                 yield set().union(*filter(None, ways))
 
 
-def core(word: str, reader: str) -> str | None:
-    """What has to be in a file for this word to be in its text: the word, or the rest of it when a constant can stand
-    beside that. None when the reader can write the word by itself. `reader`: what reader_words() gives."""
-    shortest = word
-    for start in range(len(word) + 1):
-        if start and not any(b.endswith(word[:start]) for b in BEFORE) and not (start == 1 and word[0] in HEX):
+def core(phrase: str, reader: str) -> str | None:
+    """What has to be in a file for this phrase to be in its text: the phrase, or the rest of it when a constant can stand
+    beside that. None when the reader can write it by itself. `reader`: what reader_phrases() gives."""
+    shortest = phrase
+    for start in range(len(phrase) + 1):
+        if start and not any(b.endswith(phrase[:start]) for b in BEFORE) and not (start == 1 and phrase[0] in HEX):
             continue
-        for end in range(len(word), start - 1, -1):
-            if end < len(word) and not any(a.startswith(word[end:]) for a in AFTER):
+        for end in range(len(phrase), start - 1, -1):
+            if end < len(phrase) and not any(a.startswith(phrase[end:]) for a in AFTER):
                 continue
-            part = word[start:end]
-            if len(part) < 3 or not part.strip(HEX) or "\n" * (start > 0) + part + "\n" * (end < len(word)) in reader:
+            part = phrase[start:end].strip()
+            if len(part) < 3 or not part.strip(HEX + " ") or "\n" * (start > 0) + part + "\n" * (end < len(phrase)) in reader:
                 return None
             shortest = min(shortest, part, key=len)
     return shortest
+
+
+def _cores(phrase: str, reader: str) -> list[str]:
+    """Everything that has to be in a file for this phrase: its core, else those of its words."""
+    if c := core(phrase, reader):
+        return [c]
+    return [c for word in phrase.split() if (c := core(word, reader))]
 
 
 def _constants(code: types.CodeType, names: bool) -> Iterator[str]:
@@ -104,12 +120,12 @@ def _constants(code: types.CodeType, names: bool) -> Iterator[str]:
 
 
 def known() -> str:
-    """Every word that the reader can write without finding it in a file, one per line. Kept until lv itself changes."""
-    kept, stamp = CACHE / "words.txt", str(lvkept.own())
+    """Every phrase that the reader can write without finding it in a file, one per line. Kept until lv itself changes."""
+    kept, stamp = CACHE / "phrases.txt", str(lvkept.own())
     try:
-        made_by, _, words = kept.read_text(encoding="utf8").partition("\n")
+        made_by, _, phrases = kept.read_text(encoding="utf8").partition("\n")
         if made_by == stamp:
-            return words
+            return phrases
     except (OSError, ValueError):
         pass
     written = []
@@ -117,7 +133,7 @@ def known() -> str:
     for f in [*own, *ENGINE.glob("*.py"), *(m for m in PYLABVIEW.glob("*.py") if m.name != "LVcode.py")]:   # that names machine code
         code = importlib.machinery.SourceFileLoader(f.stem, str(f)).get_code(f.stem)
         if isinstance(code, types.CodeType):
-            written += _constants(code, names=f.parent == PYLABVIEW)        # it writes the names of classes and enum members
+            written += (" ".join(c.split()) for c in _constants(code, names=f.parent == PYLABVIEW))     # it writes the names of classes and enum members
     named = "\n".join(written)
     for f in [t for d in (ENGINE, ENGINE / "parts", APP, VENDOR / "docs") for t in (*d.glob("*.tsv"), *d.glob("*.json"))]:
         if f.name.lower() in named:                                         # else no code reads it
@@ -126,36 +142,36 @@ def known() -> str:
             written.append((VALUE.sub("", table) if f.name == "vi-server-props.json" else table).lower())
     for f in (ENGINE / "parts").glob("tnode__*.xml"):                       # vi2aixml.template_names
         written += AIXML.findall(f.read_text(encoding="utf8", errors="replace").lower())
-    found = set(WORD.findall("\n".join(written)))
-    words = "\n".join(sorted(found))
+    phrases = "\n".join(sorted(set(PHRASE.findall(re.sub(" +", " ", "\n".join(written))))))
     kept.parent.mkdir(parents=True, exist_ok=True)
     part = kept.with_suffix(f".{os.getpid()}")
-    part.write_text(f"{stamp}\n{words}", encoding="utf8")
+    part.write_text(f"{stamp}\n{phrases}", encoding="utf8")
     try:
         part.replace(kept)
     except OSError:                                                         # another grep has it open
         part.unlink()
-    return words
+    return phrases
 
 
-def reader_words(anchors: Iterable[tuple[str, str]]) -> str:
-    """known() and the words in the folders of LabVIEW, which are in the paths of the subVIs, each between line ends."""
-    return f"\n{known()}\n{'\n'.join(WORD.findall(' '.join(folder for _, folder in anchors).lower()))}\n"
+def reader_phrases(anchors: Iterable[tuple[str, str]]) -> str:
+    """known() and the folders of LabVIEW, which are in the paths of the subVIs, each phrase between line ends."""
+    return f"\n{known()}\n{'\n'.join(PHRASE.findall('\n'.join(folder for _, folder in anchors).lower()))}\n"
 
 
 # ---- what is in a file ------------------------------------------------------------------------------------------
 
 class Seen(NamedTuple):
-    """What a file holds. `clear` is False when a part of it stayed unread, it can then hold each word."""
+    """What a file holds. `clear` is False when a part of it stayed unread, it can then hold each phrase."""
     clear: bool
-    panel: bytes = b""              # the words of its front panel in lower case, each one once
-    rest: bytes | None = b""        # the words of everything else, None when only the panel was asked for
+    panel: bytes = b""              # the phrases of its front panel in lower case, each one once
+    rest: bytes | None = b""        # the phrases of everything else, None when only the panel was asked for
     links: tuple[bytes, ...] = ()   # the files it names, as LabVIEW writes a path. A class: the address of its parent class
 
 
-def _words(content: bytes) -> bytes:
-    """The letter runs in it that can hold a word of a pattern. Some names have NULs in them, the reader drops those."""
-    return b"\n".join({w for w in content.translate(PLAIN, b"\0").split() if len(w) > 2})
+def _phrases(content: bytes) -> bytes:
+    """The phrases in it that can matter to a pattern. Some names have NULs in them, the reader drops those."""
+    runs = re.sub(b"  +", b" ", content.translate(PLAIN, b"\0")).split(b"\n")
+    return b"\n".join([r for r in set(runs) if len(r) > 2])
 
 
 def _blocks(d: bytes, panel_only: bool, at: int = 0) -> Iterator[tuple[bytes, bytes]]:
@@ -211,7 +227,7 @@ def look(path: str, panel_only: bool) -> Seen:
                 if 4 < size < 4096:
                     links.add(part[at + 8:at + 8 + size])
                 at = part.find(b"PTH0", at + 4)
-    return Seen(True, _words(panel), None if panel_only else _words(rest), tuple(links))
+    return Seen(True, _phrases(panel), None if panel_only else _phrases(rest), tuple(links))
 
 
 # ---- which files are behind a text ------------------------------------------------------------------------------
@@ -253,9 +269,9 @@ class Project:
                 left += [q for q in taken[p] if q not in behind]
             self._behind[f] = behind
 
-    def holding(self, word: str) -> set[str]:
-        """The files whose text can hold this word, as far as it does not come from the reader."""
-        w = word.encode()
+    def holding(self, phrase: str) -> set[str]:
+        """The files whose text can hold this phrase, as far as it does not come from the reader."""
+        w = phrase.encode()
         on_panel = {p for p, s in self._seen.items() if not s.clear or w in s.panel}
         anywhere = on_panel | {p for p, s in self._seen.items() if s.rest and w in s.rest}
         return {f for f, behind in self._behind.items() if not (behind.isdisjoint(anywhere) and self._called[f].isdisjoint(on_panel))}
@@ -326,14 +342,16 @@ class Project:
 
 
 def possible(files: Iterable[str], pattern: re.Pattern[str], anchors: Iterable[tuple[str, str]], looks: Looks) -> set[str]:
-    """The files whose text can hold a match. All of them, when the pattern has no word that says something."""
+    """The files whose text can hold a match. All of them, when the pattern has no phrase that says something."""
     files, anchors = list(files), list(anchors)
-    reader = reader_words(anchors)
-    tests = []
-    for words in _needs(_parser.parse(pattern.pattern, pattern.flags)):
-        cores = [c for w in words if (c := core(w, reader))]
-        if len(cores) == len(words):
-            tests.append(cores)
+    reader = reader_phrases(anchors)
+    tests: list[list[str]] = []         # a file has to hold one phrase of each
+    for phrases in _needs(_parser.parse(pattern.pattern, pattern.flags)):
+        found = [_cores(p, reader) for p in phrases]
+        if len(found) == 1:
+            tests += [[c] for c in found[0]]
+        elif all(found):
+            tests.append([max(cores, key=len) for cores in found])
     if not tests:
         return set(files)
     project = Project(files, anchors, looks)
