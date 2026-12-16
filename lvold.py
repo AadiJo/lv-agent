@@ -43,6 +43,9 @@ class Old:
                 raise ValueError(f"{vi.name} has no front panel or no block diagram")
             fp, bd = r.b.fp, r.b.bd
             vi2aixml.set_typedef_ctls(root, r.b.main, str(vi))
+            self.files = {s: (f.folder / s.get("File")).read_bytes() for s in r.b.main.iter("Section") if s.get("File")
+                          and (f.folder / s.get("File")).is_file()}
+            self.sections = self.named(r.b.main)
             self.shift, self.pages = {}, {}
             self.controls = self.cut(r.b)
             self.links = {(tag, int(o.text, 0)): p for tag in ("FPHP", "BDHP") for p in r.b.main.iterfind(f".//{tag}/TDCC")
@@ -51,22 +54,20 @@ class Old:
                          for p in r.b.main.iter("VICC")}
             self.decorations = self.drawn(r.b)
             full = {e.get("uid"): e for e in bd.iter("SL__arrayElement") if len(e)}
-            self.arrows = {u: (self.part(r.b, a), a.find("attachedObject").get("uid")) for u, e in full.items()
+            self.arrows = {u: (self.part(a), a.find("attachedObject").get("uid")) for u, e in full.items()
                            if e.get("class") == "label" and e.find("attachment") is not None
                            and (a := full.get(e.find("attachment").get("uid"))) is not None and a.find("attachedObject") is not None}
             self.pictures = {}                                # uid of a diagram -> what is drawn on it, uid -> picture
             for d in bd.iter():
                 for p in d.find("zPlaneList") or () if d.get("class") == "diag" else ():
                     if p.get("class") in DRAWN and p.find("partID") is None:
-                        self.pictures.setdefault(d.get("uid"), {})[p.get("uid")] = self.part(r.b, p)
+                        self.pictures.setdefault(d.get("uid"), {})[p.get("uid")] = self.part(p)
             calls = [n for n in bd.iter("SL__arrayElement") if n.get("class") == "polyIUse" and n.find("connectorTM") is not None]
             self.calls = {n.get("uid"): r.b.heap_type_tree(heap_id(n.findtext("connectorTM"))) for n in calls}
-            self.selectors = {n.get("uid"): (self.part(r.b, n.find("instanceSelector")), harvest_parts.resolve_types(r.b, n.find("instanceSelector")))
+            self.selectors = {n.get("uid"): (self.part(n.find("instanceSelector")), harvest_parts.resolve_types(r.b, n.find("instanceSelector")))
                               for n in calls if n.find("instanceSelector") is not None}
             self.polys = {target(p): (p, r.b.tree(r.b.flat_of_consolidated(int(p.find("TypeDesc").get("TypeID")))))
                           for p in r.b.main.iter("VIPV")}
-            self.files = {s: (f.folder / s.get("File")).read_bytes() for s in r.b.main.iter("Section") if s.get("File")
-                          and (f.folder / s.get("File")).is_file()}
         self.main: ET.Element = r.b.main
         self.fp: ET.Element = fp
         self.heap = Heap(bd)
@@ -90,7 +91,7 @@ class Old:
             own = {e.get("uid") for e in p.iter() if e.get("class") or len(e) or e.text}
             if any(e.get("uid") and e.get("uid") not in own for e in p.iter()):
                 continue                                      # it names an object elsewhere on the panel
-            out[ddo.get("uid")] = Old.part(b, p), harvest_parts.resolve_types(b, p)
+            out[ddo.get("uid")] = self.part(p), harvest_parts.resolve_types(b, p)
         return out
 
     def emptied(self, tab):
@@ -119,14 +120,21 @@ class Old:
             pages.append([u for u, _ in flat])
         return tab
 
-    @staticmethod
-    def part(b, p):
+    def named(self, main):
+        """The pictures, plot pictures and texts that objects name by number, {number: text} in the form of the
+        composer's parts (harvest_parts.dsim_images, picc_sections, str_sections)."""
+        images, piccs = {}, {}
+        for tag, prefix, to in ("DSIM", "", images), ("MNGI", harvest_parts.MNGI_PREFIX, images), ("PICC", "", piccs):
+            for s in main.iterfind(tag + "/Section[@File]"):
+                to.setdefault(int(s.get("Index")), prefix + self.files[s].hex().upper())
+        return images, piccs, {int(s.get("Index")): ET.tostring(s, encoding="unicode") for s in main.iterfind("STR/Section")}
+
+    def part(self, p):
         """A copy of object p with the pictures and texts that it names in other sections of the file."""
         heap = copy.deepcopy(p)
-        for k, got in (("_images", harvest_parts.dsim_images(b, harvest_parts.image_ids(p))),
-                       ("_piccs", harvest_parts.picc_sections(b, harvest_parts.picc_ids(p))),
-                       ("_strs", harvest_parts.str_sections(b, harvest_parts.variant_ids(p)))):
-            if got:
+        names = harvest_parts.image_ids(p), harvest_parts.picc_ids(p), harvest_parts.variant_ids(p)
+        for k, there, ids in zip(("_images", "_piccs", "_strs"), self.sections, names):
+            if got := {i: there[i] for i in there if i in ids}:
                 heap.set(k, json.dumps(got))
         return heap
 
@@ -147,7 +155,7 @@ class Old:
                         t, l = rect(p)[:2]
                         walk(p.find("partsList"), y + t, x + l)
                 elif p.get("class") in (*DRAWN, "label") and p.find("partID") is None:
-                    d = self.part(b, p)
+                    d = self.part(p)
                     t, l, h, w = rect(d)
                     put(d, (t + y, l + x, h + y, w + x))
                     out.append((None, d))

@@ -346,7 +346,7 @@ def ctl_typedef(path):
         return _CTL_TYPEDEFS[key]
     tmp = tempfile.mkdtemp(prefix="ctl_")
     try:
-        b = lvheap.Bundle(lvheap.extract(path, tmp))
+        b = Callee(lvheap.extract(path, tmp))
         libs = [l.text.strip() for l in b.main.findall("LIBN/Section/Library") if (l.text or "").strip()]
         cons = b.main.find("CONP/Section/TypeDesc")
         tree = b.tree(b.flat_of_consolidated(int(cons.get("TypeID")))) if cons is not None else None
@@ -808,17 +808,14 @@ def refuse_lossy_reader_export(text):
 
 
 _CALLEES = {}
-_CALLEE_DIRS = []
 
 
-def _cleanup_callees():
-    import shutil
-    for d in _CALLEE_DIRS:
-        shutil.rmtree(d, ignore_errors=True)
+class Callee(lvheap.Bundle):
+    """lv-agent patch: what a caller needs of another VI, its settings, types and panel, for reading only. Its block
+    diagram is most of the file and nothing here looks at it, so it is not parsed."""
 
-
-import atexit  # noqa: E402
-atexit.register(_cleanup_callees)
+    def _heap(self, block):
+        return None if block == "BDHb" else super()._heap(block)
 
 
 def _parent_from_link_info(cls_root):
@@ -830,7 +827,7 @@ def _parent_from_link_info(cls_root):
 
 
 def _extract_callee(path):
-    """A callee's bundle, extracted once per process - a coverage run meets the same vi.lib VIs
+    """A callee, a Callee, extracted once per process - a coverage run meets the same vi.lib VIs
     hundreds of times. A callee pylabview cannot read in 30 s (several Wovalab VIs hang it) is
     refused, and remembered as refused."""
     # keyed on the file's size and time too: in the server's resident worker (worker.py) this
@@ -846,9 +843,8 @@ def _extract_callee(path):
         try:
             # a member of an .llb CONTAINER has a virtual path through it; read its extracted file
             real = resolve.materialize(path) or path
-            d = tempfile.mkdtemp(prefix="callee_")
-            _CALLEE_DIRS.append(d)
-            got = lvheap.extract(real, d, timeout=30)
+            with tempfile.TemporaryDirectory(prefix="callee_", ignore_cleanup_errors=True) as d:
+                got = Callee(lvheap.extract(real, d, timeout=30))
         except RuntimeError as ex:
             got = ex
         _CALLEES[key] = got
@@ -4607,7 +4603,7 @@ class Composer:
         res = self.resolver.resolve(target, self.search_dirs, getattr(self, "caller_file", None))
         if "error" in res:
             return None, res
-        callee = lvheap.Bundle(_extract_callee(res["path"]))
+        callee = _extract_callee(res["path"])
         conp = int(callee.main.find("CONP/Section/TypeDesc").get("TypeID"))
         slots = [c for c in callee.tree(callee.flat_of_consolidated(conp)) if c.tag == "TypeDesc"]
         for fpdco in callee.fp.iter("SL__arrayElement"):
@@ -7463,7 +7459,7 @@ class Composer:
         res = self.resolver.resolve(target, self.search_dirs, getattr(self, "caller_file", None))
         if "error" in res:
             raise Unsupported("Global Variable %s: %s" % (el.get("uid"), res["error"]))
-        g = lvheap.Bundle(_extract_callee(res["path"]))
+        g = _extract_callee(res["path"])
         if (g.main.find("LVSR/Section/Instrument").get("Type") or "") != "Global":
             raise Unsupported("Global Variable %s: %r is not a global VI" % (el.get("uid"), target))
         order = [x.get("uid") for x in (g.fp.find("root/ddoList") if g.fp.find("root/ddoList") is not None else [])]
@@ -8278,7 +8274,7 @@ class Composer:
         res = self.resolver.resolve(target, self.search_dirs, getattr(self, "caller_file", None))
         if "error" in res:
             raise Unsupported("Node %s: the parent method %s - %s" % (el.get("uid"), target, res["error"]))
-        callee = lvheap.Bundle(_extract_callee(res["path"]))
+        callee = _extract_callee(res["path"])
         parent_at = {}
         for fpdco in callee.fp.iter("SL__arrayElement"):
             if fpdco.get("class") == "fPDCO" and fpdco.find("ddo") is not None:
@@ -8396,7 +8392,7 @@ class Composer:
                               "written for LabVIEW 20%02d" % (el.get("uid"), os.path.basename(path),
                                                               NEWER_THAN_TARGET["malleable VI"], self.target_major))
         diag = self.diag_of(el)
-        callee = lvheap.Bundle(_extract_callee(path))
+        callee = _extract_callee(path)
         res = self._library_qualified(res, callee)
         res = self._class_in_library(res)
         conp = int(callee.main.find("CONP/Section/TypeDesc").get("TypeID"))
@@ -10358,7 +10354,7 @@ class Composer:
         res = self.resolver.resolve(target, self.search_dirs, getattr(self, "caller_file", None))
         if "error" in res:
             raise Unsupported("Static VI Reference %s: %s" % (el.get("uid"), res["error"]))
-        callee = lvheap.Bundle(_extract_callee(res["path"]))
+        callee = _extract_callee(res["path"])
         conp = int(callee.main.find("CONP/Section/TypeDesc").get("TypeID"))
         pane = callee.tree(callee.flat_of_consolidated(conp))
         diag = self.diag_of(el)
@@ -10646,7 +10642,7 @@ class Composer:
 
     def _vi_pane_terms(self, path):
         """[(label, type, is_output)] of a VI's connector pane, the XControl standard ones left out."""
-        callee = lvheap.Bundle(_extract_callee(path))
+        callee = _extract_callee(path)
         conp = int(callee.main.find("CONP/Section/TypeDesc").get("TypeID"))
         out = []
         for slot in [c for c in callee.tree(callee.flat_of_consolidated(conp)) if c.tag == "TypeDesc"]:
@@ -10897,7 +10893,7 @@ class Composer:
                                     getattr(self, "caller_file", None))
         if "error" in res:
             raise Unsupported("class property accessor %s: %s" % (os.path.basename(vi), res["error"]))
-        callee = lvheap.Bundle(_extract_callee(res["path"]))
+        callee = _extract_callee(res["path"])
         res = self._class_in_library(self._library_qualified(res, callee))
         conp = int(callee.main.find("CONP/Section/TypeDesc").get("TypeID"))
         self.prop_accessors[path] = dict(res, pane=callee.tree(callee.flat_of_consolidated(conp)))
@@ -15345,16 +15341,17 @@ class Composer:
             p.remove(call)
             self.report.append("XNode %s (uid %s) composed as the code it generated" % (call.get("target"), call.get("uid")))
 
-    def compose(self, aixml_path):
-        vi = ET.parse(aixml_path).getroot()
+    def compose(self, source):
+        """`source`: the AIXML file's name, or its bytes."""
+        raw = source if isinstance(source, bytes) else pathlib.Path(source).read_bytes()
+        vi = ET.fromstring(raw)
         self.doc = vi
         normalise_property_access(vi)
         refuse_bad_tunnel_ids(vi)
         self.vi_name = unescape(vi.get("_name") or "Composed.vi")
         # the reader's connector pane PATTERN, after </VI> where NI's service ignores it: a
         # recomposed subVI keeps the pattern its callers were linked against (vi2aixml.py)
-        with open(aixml_path, encoding="utf-8", errors="replace") as f:
-            tail = f.read().rsplit("</VI>", 1)
+        tail = raw.decode("utf-8", "replace").replace("\r\n", "\n").rsplit("</VI>", 1)
         refuse_lossy_reader_export(tail[0])
         refuse_newer_than_target(vi, self.target_major)
         mp = re.search(r'<\?lvmcp\s+pane="(\d+)"\s*\?>', tail[1]) if len(tail) == 2 else None
@@ -16506,7 +16503,7 @@ def replace_file(src, dst, attempts=40, pause=0.05):
 
 def build(src, out_vi, *, keep=None, reserved=frozenset(), parts=OWN_PARTS, bundle=None, search=(), target=None,
           default_pane=None, validating=False, icon=None, rebuild_timeout=120):
-    """Compose the AIXML file `src` into `out_vi` and return the report, a list of lines. Raises Unsupported when the
+    """Compose the AIXML `src`, a file's name or its bytes, into `out_vi` and return the report, a list of lines. Raises Unsupported when the
     text asks for what the composer cannot make. lv-agent patch 27: this was the second half of main(), which now has
     the command line only. `keep` and `reserved` are for the Composer, `bundle` is main's --keep."""
     c = Composer(parts, keep, reserved)
