@@ -176,6 +176,14 @@ def script(work, project, labview, lv_root):
     yield "write new", ["write", x, work / "new.vi"], [work / "new.vi"]
     _prepare(lv_root, "read", work / "new.vi", "-o", edit)
     edit.write_text(edit.read_text(encoding="utf8").replace('uid="3" value="2"', 'uid="3" value="3"'), encoding="utf8")
+    trap = work / "trap"                                      # lv called in a folder that has modules of the same names
+    trap.mkdir()
+    for f in lv_root.glob("lv?*.py"):
+        (trap / f.name).write_text(f"raise SystemExit('{f.name} is from the current folder')", encoding="utf8")
+    here = os.getcwd()
+    os.chdir(trap)
+    yield "write beside other code", ["write", rebuilt, work / "trapped.vi"], [work / "trapped.vi"]
+    os.chdir(here)
     yield "write in place", ["write", edit, work / "new.vi", "--replace"], [work / "new.vi"]
     yield "write rebuild", ["write", rebuilt, work / "new.vi", "--replace"], [work / "new.vi"]
     yield "check", ["check", work / "new.vi"], []

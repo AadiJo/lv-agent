@@ -36,8 +36,9 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
 23. `worker.py` loads `traceback` only when it has to show one.
 24. `aixml2vi.py` splits a large table in one step where nothing in it is nested or quoted, and packs each value of it once.
 25. The composer lists the folder of its 4700 parts once per process and reads each part once.
+26. `pylabview/readRSRC.py` no longer puts the current folder first on the import path. It runs inside lv's process.
 
-The changes to pylabview, 18 and 20, are entries in `tools/pylabview/patches/patches.json`, which `provision.ps1` applies when it
+The changes to pylabview, 18, 20 and 26, are entries in `tools/pylabview/patches/patches.json`, which `provision.ps1` applies when it
 builds the runtime again. `bench/patches.py` checks that the runtime here has those patches and nothing else.
 
 `pywin32/` is from the PyPI wheel of pywin32 312 for Python 3.14, cut down to what `lv` loads: `pythoncom`, `pywintypes`,

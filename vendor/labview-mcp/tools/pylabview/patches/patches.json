@@ -363,6 +363,14 @@
    "replace": "    if dsInitId not in DSINIT._value2member_map_:\r\n",
    "why": "A code was looked up by building a set of every value of its enum, once per call. The enum's own map answers the same without the set.",
    "upstream": "not reported yet. A speed-up only: remove the entries if upstream rewrites these functions."
+  },
+  {
+   "id": "no-import-from-current-folder",
+   "file": "pylabview/readRSRC.py",
+   "find": "if __name__ == \"__main__\":\r\n    # allow execution from CWD, without package install\r\n    sys.path.insert(0, './')\r\n\r\nimport pylabview.LVxml as ET\r\n",
+   "replace": "import pylabview.LVxml as ET\r\n",
+   "why": "lv runs this script inside its own process, where the './' stayed first on the import path: from then on lv loaded its own modules from the folder it was called in, when that had files of the same name. The bundle's ._pth finds the package.",
+   "upstream": "not reported. Right for upstream, where a checkout is run without an install."
   }
  ]
 }
