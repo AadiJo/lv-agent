@@ -221,7 +221,7 @@ def overlaps(found, at):
                 if u != u2 and lvkeep.hits(box, box2, -OVER):
                     out.setdefault((u, u2), f"{name} covers {name2}")
             for w, ends in room.wires:
-                if u not in ends and any(lvkeep.hits(box, p, -OVER) for p in _pieces(at[w.uid][4])):
+                if u not in ends and any(lvkeep.hits(box, p, -OVER) for p in pieces(at[w.uid][4])):
                     out.setdefault((w.name, u), f"wire {w.name} runs behind {name}")
     return out
 
@@ -232,7 +232,7 @@ def free_comments(found, s, at):
     comments, out = {e.get("uid") for e in s.root.iter("FreeLabel")}, {}
     for room in found:
         busy = [t[2] for t in room.things if t[0] not in comments]
-        busy += [p for w, _ in room.wires for p in _pieces(at[w.uid][4])]
+        busy += [p for w, _ in room.wires for p in pieces(at[w.uid][4])]
         for u, _, box in room.things:
             if u not in comments:
                 continue
@@ -253,7 +253,7 @@ def free_comments(found, s, at):
     return out
 
 
-def _pieces(joints):
+def pieces(joints):
     """The straight pieces of a wire as rectangles, as thick as `hits` needs to see them at all."""
     for line in paths(joints):
         for (x, y), (x2, y2) in zip(line, line[1:]):
