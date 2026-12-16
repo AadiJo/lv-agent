@@ -14,7 +14,8 @@ import shutil
 from pathlib import Path
 
 import lvfile
-from lvfile import CannotRepack, Fail, beside, drop, is_working_copy, opened
+import lvproject
+from lvfile import CannotRepack, Fail, beside, drop, opened
 from lvsession import Session
 
 
@@ -60,7 +61,7 @@ class Replacement:
         """Put the draft in the place of the VI, also in the LabVIEW that the user has it open in. After a rebuild the
         callers are asked too: when one of them breaks, the VI comes back as it was. Returns how many callers run."""
         lv, vi = self._lv, self.vi
-        callers = [c for c in _callers(vi) if lv.errors(c) is None] if lv and rebuilt else []
+        callers = [c for c in lvproject.callers(vi) if lv.errors(c) is None] if lv and rebuilt else []
         found = lv.loaded([vi], state=False) if lv else []
         if found:
             self._pin(found)
@@ -121,12 +122,3 @@ def _windows_from(live: Path, draft: Path, to: Path) -> bool:
         except CannotRepack:
             return False
     return True
-
-
-def _callers(vi: Path) -> list[Path]:
-    """VIs of the project (the folder with the .lvproj, else the VI's own) that name this one in their link table. A name
-    has its length before it there: without that, Next.vi would be a caller of t.vi."""
-    root = next((d for d in list(vi.parents)[:6] if any(d.glob("*.lvproj"))), vi.parent)
-    name = vi.name.encode("mbcs", "replace")
-    name = bytes([len(name)]) + name
-    return [f for f in root.rglob("*.vi") if f != vi and not is_working_copy(f) and name in f.read_bytes()]

@@ -39,18 +39,14 @@ read, find, grep and diff never need LabVIEW. The others start it and quit it ag
 open is used as it is and is left open, and its windows stay where they are.
 """
 import contextlib
-import hashlib
 import html
 import json
 import os
 import re
 import shutil
-import subprocess
 import sys
-import tempfile
 import time
 import xml.etree.ElementTree as ET
-import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
@@ -58,25 +54,19 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # the bundled python does not look beside the script
 import lvfile  # noqa: E402  before the others: it sets the path to the engine
 import lvkeep  # noqa: E402
+import lvproject  # noqa: E402
 import lvsession  # noqa: E402
 import lvtext  # noqa: E402
-from lvfile import CACHE, HERE, CannotRepack, Fail, beside, drop, is_working_copy, opened, working_copy  # noqa: E402
+from lvfile import CACHE, HERE, CannotRepack, Fail, beside, drop, opened, working_copy  # noqa: E402
+from lvproject import files_in, win  # noqa: E402
 from lvsession import Session  # noqa: E402
 from lvswap import Replacement  # noqa: E402
 from lvtext import Compact, Full  # noqa: E402
 
-LABVIEW = Path(r"C:\Program Files\National Instruments")
-ADDONS = Path(r"C:\Program Files\NI\LVAddons")
 BIG = 60_000  # characters; a read longer than this prints the outline instead
 
 class Usage(Exception):
     """The command line is wrong: why, in a few words. It is printed with what the command takes."""
-
-
-def win(path):
-    """A Windows path from what a shell hands over, /mnt/c/... from WSL included."""
-    m = re.match(r"/(?:mnt/)?([a-zA-Z])(/.*)?$", path)
-    return Path(f"{m[1]}:{m[2] or '/'}" if m else path).absolute()
 
 
 # ---- commands -------------------------------------------------------------------------------------------------------
@@ -109,20 +99,9 @@ def outline(root):
     return "\n".join(lines)
 
 
-def _ctl_text(ctl: Path) -> Compact:
-    """A type definition as text: the type that its users get."""
-    kind = lvfile.read_type(ctl)
-    return Compact(f'<Typedef _name="{lvtext.attr(ctl.name)}" type="{lvtext.attr(kind)}"/>\n')
-
-
-def _text(p: Path) -> Compact:
-    """What an agent reads of a file: a VI as compact AIXML, a .ctl as the type it defines."""
-    return _ctl_text(p) if p.suffix.lower() == ".ctl" else lvtext.to_compact(lvfile.read(p), p)
-
-
 def cmd_read(paths, opt):
     for p in map(win, paths):
-        text = _text(p)
+        text = lvproject.text(p)
         root = ET.fromstring(text)
         if opt.get("-o"):
             win(opt["-o"]).write_text(text, encoding="utf8")
@@ -773,7 +752,7 @@ def cmd_layout(args, opt):
 def _vis(paths):
     for p in map(win, paths):
         if p.is_dir():
-            yield from sorted(f for f in p.rglob("*.vi") if not is_working_copy(f))
+            yield from files_in(p, ".vi")
         elif p.exists():
             yield p
         else:
@@ -889,7 +868,7 @@ def cmd_see(paths, opt):
     uids, marks = ([u for u in (opt.get(k) or "").split(",") if u] for k in ("--under", "--mark"))
     if opt.get("--changed") or "--since" in opt:
         import lvmerge
-        with _versions(f"{opt.get('--since', 'HEAD')}:{paths[0]}") as (old,):
+        with lvproject.versions(f"{opt.get('--since', 'HEAD')}:{paths[0]}") as (old,):
             marks, gone = lvmerge.changed(lvfile.read(old), lvfile.read(vi))
         if gone:
             print(f"note: {gone} object(s) are gone, a picture cannot show that. lv diff lists them.")
@@ -1004,41 +983,6 @@ def cmd_refresh(paths, opt):
     return bad
 
 
-def _library_vis():
-    """Every .vi the block diagram can call by name: vi.lib, instr.lib and the add-ons, .llb members included."""
-    roots = [d for lv in LABVIEW.glob("LabVIEW 20*") for d in (lv / "vi.lib", lv / "instr.lib")] + list(ADDONS.glob("*/*/vi.lib"))
-    stamp = str([(str(r), r.stat().st_mtime) for r in roots if r.exists()])
-    index = CACHE / "vis.json"
-    if index.exists():
-        d = json.loads(index.read_text(encoding="utf8"))
-        if d["stamp"] == stamp:
-            return d["vis"]
-    import resolve
-    vis = []
-    for r in roots:
-        for dp, _, files in os.walk(r):
-            for f in files:
-                full = os.path.join(dp, f)
-                if f.lower().endswith((".vi", ".vim")):
-                    vis.append(full)
-                elif f.lower().endswith(".llb"):
-                    with contextlib.suppress(Exception):
-                        vis += [os.path.join(full, m) for m in resolve.llb_members(full) if m.lower().endswith(".vi")]
-    CACHE.mkdir(parents=True, exist_ok=True)
-    index.write_text(json.dumps({"stamp": stamp, "vis": vis}), encoding="utf8")
-    return vis
-
-
-def _pane(path):
-    """A subVI's terminals as the Call element that uses it."""
-    import resolve
-    real = Path(path) if os.path.exists(path) else Path(resolve.materialize(path))
-    root = lvtext.parse(lvfile.read(real))
-    on = lambda tag: [e for e in root.iter(tag) if e.get("conIdx")]
-    one = lambda e: f"{e.get('_name')} ({(e.get('type') or '')[:70]}{', required' if e.get('connection') == 'required' else ''})"
-    return f"    in:  {'; '.join(map(one, on('Control'))) or '-'}\n    out: {'; '.join(map(one, on('Indicator'))) or '-'}"
-
-
 def cmd_find(words, opt):
     ref = (lvfile.VENDOR / "docs" / "aixml-reference.md").read_text(encoding="utf8")
     table = ref.partition("<!-- BEGIN generated: node terminals")[2].partition("<!-- END")[0]
@@ -1052,74 +996,17 @@ def cmd_find(words, opt):
         for n in rows[:2]:
             for e in [e for e in examples if e.get("_name") == n][:2]:
                 print("  e.g. " + ET.tostring(e, encoding="unicode").strip())
-        hits = [v for v in _library_vis() if q in os.path.basename(v).lower()]
+        hits = [v for v in lvproject.library() if q in os.path.basename(v).lower()]
         hits.sort(key=lambda v: (os.path.basename(v).lower() != q + ".vi", len(os.path.basename(v))))
         for i, v in enumerate(hits[:8]):
             print(f"subVI {os.path.basename(v)}  {v}")
             if i < 2:
                 with contextlib.suppress(Exception):
-                    print(_pane(v))
+                    print(lvproject.pane(v))
         if len(hits) > 8:
             print(f"  and {len(hits) - 8} more subVIs")
         if not rows and not hits:
             print(f"nothing called '{w}'")
-
-
-def _project(start):
-    """The folder with the .lvproj that `start` is in, else `start` itself."""
-    return next((d for d in (start, *start.parents) if any(d.glob("*.lvproj"))), start)
-
-
-def _texts(files):
-    """path -> its text, "" for a file that cannot be read. Texts are kept per project until the file changes; a first
-    pass over a large project reads in several processes."""
-    files = list(files)
-    if not files:
-        return {}
-    root = _project(Path(os.path.commonpath([f.parent for f in files])))
-    # a VI's text holds the types of the typedefs it uses, and its form is the engine's
-    stamp = hashlib.sha1(repr(sorted((str(f), f.stat().st_size, f.stat().st_mtime_ns)
-                                     for f in [*root.rglob("*.ctl"), HERE / "lvtext.py", lvfile.ENGINE / "vi2aixml.py"])).encode()).hexdigest()
-    store = CACHE / "texts" / (hashlib.sha1(os.path.normcase(str(root)).encode()).hexdigest()[:16] + ".z")
-    kept = {}
-    with contextlib.suppress(Exception):
-        kept = json.loads(zlib.decompress(store.read_bytes()))
-        kept = kept["texts"] if kept["stamp"] == stamp else {}
-    key = lambda f: f"{f.stat().st_size} {f.stat().st_mtime_ns}"
-    todo = [f for f in files if kept.get(str(f), [None])[0] != key(f)]
-    if todo:
-        got = {}
-        if len(todo) < 24:
-            for f in todo:
-                with contextlib.suppress(Fail):
-                    got[str(f)] = _text(f)
-        else:
-            with tempfile.TemporaryDirectory() as tmp:
-                n = min(16, max(1, (os.cpu_count() or 4) - 2), len(todo) // 8)
-                jobs = []
-                for i in range(n):
-                    lst, out = Path(tmp) / f"{i}.txt", Path(tmp) / f"{i}.json"
-                    lst.write_text("\n".join(map(str, todo[i::n])), encoding="utf8")
-                    jobs.append((out, subprocess.Popen([sys.executable, str(HERE / "lv.py"), "_texts", str(lst), str(out)],
-                                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)))
-                for out, job in jobs:
-                    job.wait()
-                    with contextlib.suppress(Exception):
-                        got |= json.loads(out.read_text(encoding="utf8"))
-        for f in todo:
-            kept[str(f)] = [key(f), got.get(str(f), "")]
-        store.parent.mkdir(parents=True, exist_ok=True)
-        store.write_bytes(zlib.compress(json.dumps({"stamp": stamp, "texts": kept}).encode(), 1))
-    return {f: kept[str(f)][1] for f in files}
-
-
-def cmd__texts(args, opt):
-    """For _texts, in a process of its own: read the files that LIST names into OUT."""
-    got = {}
-    for f in Path(args[0]).read_text(encoding="utf8").splitlines():
-        with contextlib.suppress(Exception):
-            got[f] = _text(Path(f))
-    Path(args[1]).write_text(json.dumps(got), encoding="utf8")
 
 
 def cmd_grep(args, opt):
@@ -1134,12 +1021,11 @@ def cmd_grep(args, opt):
         pattern = re.compile(re.escape(args[0]), re.I)
     here = Path.cwd()
     files = []
-    for p in map(win, args[1:]) if args[1:] else [_project(here)]:
+    for p in map(win, args[1:]) if args[1:] else [lvproject.root(here)]:
         if not p.exists():
             raise Fail(f"no such file: {p}")
-        files += [p] if p.is_file() else sorted(f for f in p.rglob("*") if f.suffix.lower() in (".vi", ".ctl")
-                                                 and not is_working_copy(f) and ".git" not in f.parts)
-    texts = _texts(files)
+        files += [p] if p.is_file() else files_in(p, ".vi", ".ctl")
+    texts = lvproject.texts(files)
     shown, hits, lines = 0, 0, 0
     for f in files:
         found = [(l.strip(), m) for l in texts[f].splitlines() if (m := pattern.search(l.strip()))]
@@ -1164,50 +1050,14 @@ def cmd_grep(args, opt):
     return 0 if hits else 1
 
 
-def _rev(name):
-    """REV:X.vi in its two parts, REV is None for a plain path (C:/X.vi too)."""
-    m = re.fullmatch(r"(?:(.{2,}?):)?((?:[A-Za-z]:)?[^:]+)", name)
-    if not m:
-        raise Fail(f"{name} is not a file")
-    return m.groups()
-
-
-@contextlib.contextmanager
-def _versions(*names):
-    """The files behind X.vi or REV:X.vi (a commit, a branch, or :1: :2: :3: in a merge conflict). A git version is
-    put next to the real file, so that its relative paths hold, and removed again."""
-    made, out = [], []
-    try:
-        for n in names:
-            rev, path = _rev(n)
-            if rev is None:
-                v = win(path)
-                if not v.exists():
-                    raise Fail(f"{v} does not exist")
-                out.append(v)
-                continue
-            path = win(path)
-            home = next(d for d in path.parents if d.exists())
-            got = subprocess.run(["git", "-C", str(home), "cat-file", "--filters", f"{rev}:./{path.relative_to(home).as_posix()}"], capture_output=True)
-            if got.returncode:
-                raise Fail(f"{n}: {got.stderr.decode(errors='replace').strip()}")
-            made.append(beside(home / path.name, f"git{len(made)}").with_suffix(path.suffix))
-            made[-1].write_bytes(got.stdout)
-            out.append(made[-1])
-        yield out
-    finally:
-        for f in made:
-            f.unlink(missing_ok=True)
-
-
 def cmd_diff(args, opt):
     import lvmerge
     if len(args) not in (1, 2):
         raise Usage("wrong number of files")
     if len(args) == 1:
-        rev, path = _rev(args[0])
+        rev, path = lvproject.revision(args[0])
         args = [f"{rev or 'HEAD'}:{path}", path]
-    with _versions(*args) as (a, b):
+    with lvproject.versions(*args) as (a, b):
         print("\n".join(lvmerge.changes(lvfile.read(a), lvfile.read(b))) or "same diagram and panel")
 
 
@@ -1219,7 +1069,7 @@ def cmd_merge(args, opt):
         args = [args[1], *args]
     else:
         raise Usage("wrong number of files")
-    with _versions(*args) as (here, base, ours, theirs):
+    with lvproject.versions(*args) as (here, base, ours, theirs):
         v = win(opt["-o"]) if "-o" in opt else here
         if here.read_bytes() != ours.read_bytes() and v == here:
             raise Fail(f"{v} is not the version of ours any more. -o M.vi writes the merge elsewhere.")
@@ -1266,7 +1116,7 @@ COMMANDS = {
     "grep": Command(cmd_grep, (), ("--files",)),
     "diff": Command(cmd_diff),
     "merge": Command(cmd_merge, ("-o",)),
-    "_texts": Command(cmd__texts, (), (), 2),
+    "_texts": Command(lambda args, opt: lvproject.read_list(*map(Path, args)), least=2),  # for lvproject.texts
 }
 
 

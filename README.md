@@ -64,7 +64,8 @@ Breakpoints do not survive an edit. The rest of the limits are at the end of [SK
 lists each change. [`lvfile.py`](lvfile.py) calls them, and takes a VI file apart and puts it back together.
 [`lvkeep.py`](lvkeep.py) puts the old layout and look back after an edit, [`lvlayout.py`](lvlayout.py) moves objects and
 wires, [`lvmerge.py`](lvmerge.py) compares and merges, [`lvtext.py`](lvtext.py) is the text, in its full and its short
-form. [`lvsession.py`](lvsession.py) is the LabVIEW that the commands use, and [`lvswap.py`](lvswap.py) puts a new version
+form. [`lvproject.py`](lvproject.py) finds VIs in a project, in LabVIEW's libraries and in git.
+[`lvsession.py`](lvsession.py) is the LabVIEW that the commands use, and [`lvswap.py`](lvswap.py) puts a new version
 in the place of a VI, or leaves the old one. LabVIEW is driven over ActiveX. The small VIs in [`helpers/`](helpers) do
 what ActiveX cannot, `lv` builds them from text on first use.
 
