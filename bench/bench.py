@@ -268,6 +268,9 @@ def _refusals(work, lv_root):
     increment = (r'outputs="x\*y"/>', r'\g<0><Node _name="Increment" uid="41" inputs="x:7" outputs="x+1"/>')
     x, v = _edit(lv_root, work, "callee", increment)
     yield "write callee", ["write", x, v, "--replace"], [v, work / "caller.vi"]
+    x, v = _edit(lv_root, work, "lee", increment)
+    yield "write a name that ends another", ["write", x, v, "--replace"], [v]
+    v = work / "callee.vi"
     shutil.copyfile(v, work / "callee.ok.vi")
     x, _ = _edit(lv_root, work, "callee", ('_name="in" type="array{double}"', '_name="in" type="array{string}"'),
                  (r'inputs="y:(\d+),x:\d+"', r'inputs="y:\1,x:\1"'), of="callee.ok.vi")

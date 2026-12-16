@@ -1130,9 +1130,11 @@ def _lost(wanted, draft, relinked=()):
 
 
 def _callers(vi):
-    """VIs of the project (the folder with the .lvproj, else the VI's own) that name this one in their link table."""
+    """VIs of the project (the folder with the .lvproj, else the VI's own) that name this one in their link table. A name
+    has its length before it there: without that, Next.vi would be a caller of t.vi."""
     root = next((d for d in list(vi.parents)[:6] if any(d.glob("*.lvproj"))), vi.parent)
     name = vi.name.encode("mbcs", "replace")
+    name = bytes([len(name)]) + name
     return [f for f in root.rglob("*.vi") if f != vi and ".lv-draft" not in f.name and name in f.read_bytes()]
 
 
