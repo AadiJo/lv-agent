@@ -91,7 +91,7 @@ PRINTING = {
                  "DriverPaperSize", "Field84", "Field88", "Field8C"),
 }
 _LINE_ENDS = {"CR": b"\r", "LF": b"\n", "CRLF": b"\r\n"}
-_CONTROL = re.compile("[\x00-\x08\x0b-\x1f]")
+_CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f]")  # what no XML file holds
 
 
 def unescape(text):
@@ -521,10 +521,7 @@ class Heaps:
         self.vi, self.types, self.count, self.shift = vi, types, count, shift
 
     def encode(self, root):
-        return native()(root, (SYSTEM, FIELD, LISTS, CLASSES, ATTRIBS), (self.text, self.strings, self.value))
-
-    def text(self, text):
-        return self.vi.encode(unescape(text))
+        return native()(root, (SYSTEM, FIELD, LISTS, CLASSES, ATTRIBS), (self.vi.content, self.strings, self.value))
 
     def strings(self, text):
         head = _STRINGS.match(text)
@@ -532,7 +529,7 @@ class Heaps:
         for _ in range(int(head[1], 0)):
             one = _ONE_STRING.match(text, at)
             at = one.end()
-            out.append(pstr(self.vi.encode(unescape(one[1]).replace("&#x22;", '"'))))
+            out.append(pstr(self.vi.content(one[1]).replace(b"&#x22;", b'"')))
         if at != len(text):
             raise Unknown("string list")
         return b"".join(out)
@@ -622,13 +619,21 @@ class Vi:
         self.done = {}  # the bytes of the blocks that another block needs
 
     def encode(self, text):
-        # A file gives some control characters back as others, or refuses them
+        """The bytes of an attribute."""
         if not self.parsed and _CONTROL.search(text):
             raise Unknown("control character")
         return text.encode("mac_roman")
 
+    def content(self, text):
+        """The bytes of the text in an element, where an XML file holds every line end as a line feed."""
+        if "\r" in text and not self.parsed:
+            text = text.replace("\r\n", "\n").replace("\r", "\n")
+        if not self.parsed and _CONTROL.search(text):
+            raise Unknown("control character")
+        return unescape(text).encode("mac_roman")
+
     def text(self, elem):
-        return b"" if elem.text is None else self.encode(unescape(elem.text))
+        return b"" if elem.text is None else self.content(elem.text)
 
     def file(self, elem):
         return self.files(elem.attrib["File"])
@@ -758,7 +763,7 @@ class Vi:
             storage, text = part.get("Storage", "text"), part.text or ""
             if storage not in ("text", "hex") or len(part) and part is not elem or storage == "text" and "&#x" in text:
                 raise Unknown("string storage")
-            out.append(bytes.fromhex(text) if storage == "hex" else self.encode(text))
+            out.append(bytes.fromhex(text) if storage == "hex" else self.content(text))
         ends = elem.get("EOLN", "")
         if len(elem) and ends not in _LINE_ENDS:
             raise Unknown("line end")
