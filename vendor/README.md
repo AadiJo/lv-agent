@@ -37,6 +37,9 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
 24. `aixml2vi.py` splits a large table in one step where nothing in it is nested or quoted, and packs each value of it once.
 25. The composer lists the folder of its 4700 parts once per process and reads each part once.
 
+The changes to pylabview, 18 and 20, are entries in `tools/pylabview/patches/patches.json`, which `provision.ps1` applies when it
+builds the runtime again. `bench/patches.py` checks that the runtime here has those patches and nothing else.
+
 `pywin32/` is from the PyPI wheel of pywin32 312 for Python 3.14, cut down to what `lv` loads: `pythoncom`, `pywintypes`,
 `win32com.client` and `win32com.server`, and the Python files of `win32/lib`.
 

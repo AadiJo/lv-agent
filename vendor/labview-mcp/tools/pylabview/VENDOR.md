@@ -30,7 +30,7 @@ Where upstream has an outright defect, the fix goes in `patches\patches.json` an
 applies it to the **assembled copy**. `vendor\` stays byte-identical to upstream, so a new release
 can still be taken by copying the package over it.
 
-33 entries; the paragraphs below group them by the defect each fixes.
+44 entries; the paragraphs below group them by the defect each fixes.
 
 `salt-counts-collections` (`LVdatatype.py`, 2026-12-10): the password salt counts the pane's
 number, string and path terminals, and upstream does not descend into a Set or Map, whose element
@@ -102,6 +102,11 @@ of the 7.5 profiled seconds of a rebuild of a DQMH `Main.vi`. A text with no con
 tests are one regular expression each. Rebuild 2.0 -> 0.7 s, extract 1.0 -> 0.5 s; the extracted
 XML and the rebuilt files are byte-identical with and without the patch over the 82 VIs of the ATM
 test project (`docs/diagram-layout.md` 8e).
+
+`enum-lookup-*` (`LVdatatype.py`, `LVheap.py`, `LVparts.py`) and `quad-float-exponent` (`LVmisc.py`), lv-agent,
+2026-12-15: speed-ups, not defects. Upstream built a set of every value of an enum for each code it looked up, and
+found the exponent of an extended-precision number with up to 16384 conversions to an integer of 4900 digits. What
+they read and write is the same over the 1 354 VIs of `bench/bench.py files`.
 
 **The failure mode the mechanism is built against is silence.** A Find/Replace against a line of
 upstream source stops matching when upstream edits that line - and then the bundle assembles
