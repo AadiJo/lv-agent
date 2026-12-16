@@ -1,0 +1,22 @@
+# Checks that need no LabVIEW: lint and module boundaries (ruff.toml), types (pyrightconfig.json),
+# and that the bundled pylabview is its source plus patches.json.
+name: check
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install ruff==0.17.7
+      - run: ruff check --output-format github
+      - run: npx --yes pyright@1.1.414
+      - run: python bench/patches.py

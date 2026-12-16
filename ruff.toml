@@ -1,0 +1,34 @@
+# Lint for lv's own modules. The engine under vendor/ is upstream code and is not checked.
+include = ["lv*.py", "bench/*.py"]
+preview = true
+
+[lint]
+# F: real mistakes. E303/E305/E402: layout the code already keeps.
+# SLF001: a module does not reach into another's private names.
+# TID251: only the modules that own them talk to LabVIEW over COM or to the engine (see below).
+select = ["F", "E303", "E305", "E402", "SLF001", "TID251"]
+
+[lint.flake8-tidy-imports.banned-api]
+"win32com".msg = "LabVIEW is reached through lvsession.Session"
+"pythoncom".msg = "LabVIEW is reached through lvsession.Session"
+"pywintypes".msg = "LabVIEW is reached through lvsession.Session"
+"lvheap".msg = "the engine is used by the modules that read and write VI contents (lvfile, lvedit, lvkeep, ...)"
+"aixml2vi".msg = "the engine is used by the modules that read and write VI contents (lvfile, lvedit, lvkeep, ...)"
+"vi2aixml".msg = "the engine is used by the modules that read and write VI contents (lvfile, lvedit, lvkeep, ...)"
+"resolve".msg = "the engine is used by the modules that read and write VI contents (lvfile, lvedit, lvkeep, ...)"
+"harvest_parts".msg = "the engine is used by the modules that read and write VI contents (lvfile, lvedit, lvkeep, ...)"
+"wire_tree".msg = "the engine is used by the modules that read and write VI contents (lvfile, lvedit, lvkeep, ...)"
+"wire_route".msg = "the engine is used by the modules that read and write VI contents (lvfile, lvedit, lvkeep, ...)"
+
+[lint.per-file-ignores]
+# The owners of COM and of the engine. They also use private names of the engine and of pywin32.
+"lvsession.py" = ["TID251", "SLF001"]
+"lvfile.py" = ["TID251", "SLF001"]
+"lvkeep.py" = ["TID251", "SLF001"]
+"lvedit.py" = ["TID251"]
+"lvold.py" = ["TID251"]
+"lvdiagram.py" = ["TID251"]
+"lvwire.py" = ["TID251"]
+"lvlayout.py" = ["TID251"]
+"lvproject.py" = ["TID251"]
+"bench/bench.py" = ["TID251"]
