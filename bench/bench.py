@@ -65,11 +65,11 @@ def _resource(vi):
 
 def _one(vi):
     """What lv makes of one VI. A step that fails gives its message: that has to stay the same too."""
-    import lv
     import lvfile
     import lvheap
     import lvkeep
     import lvlayout
+    import lvtext
     out, times = {}, {}
 
     def step(name, do):
@@ -104,7 +104,7 @@ def _one(vi):
         step("extract", lambda: extract(tmp)[1])
     full = step("read", lambda: lvfile.read(vi))
     if full:
-        step("text", lambda: lv.to_compact(full, vi))
+        step("text", lambda: lvtext.to_compact(full, vi))
         s = step("scene", lambda: lvlayout.scene(vi))
         out["scene"] = out["scene"] if s is None else sha(repr((s.diagram, sorted(s.terminal.items()), s.wires)))
         if s:

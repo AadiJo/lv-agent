@@ -13,7 +13,8 @@ import re
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 
-from lvtext import PI, _join, _pairs
+import lvtext
+from lvtext import Full, join, pairs
 
 SINK = ("selectin", "maxin", "timeoutin", "condin")     # attributes that read a wire
 SOURCE = ("count", "maxout", "selectout")     # attributes that name a wire
@@ -24,9 +25,9 @@ GONE = "(not there)"
 class Doc:
     """One version of a VI, with what its tunnels and shift registers carry."""
 
-    def __init__(self, text):
-        self.pis = [p.strip() for p in PI.findall(text)]
-        self.root = ET.fromstring(PI.sub("", text).strip())
+    def __init__(self, text: Full):
+        self.settings = lvtext.settings(text)
+        self.root = lvtext.parse(text)
         self.root.set("uid", "root")
         for e in self.root.iter("Tunnel"):    # `cond` is "true", or the wire of a conditional tunnel: called condin here
             if "." in e.get("cond", ""):
@@ -52,11 +53,11 @@ class Doc:
         """One spelling for what the reader spells in two ways."""
         wire = {}
         for u, e in self.el.items():
-            outs = _numbered(_pairs(e.get("outputs")))
+            outs = _numbered(pairs(e.get("outputs")))
             for (k, n), r in outs.items():
                 if r and any(m for _, m in outs) and (k, 1) in outs:      # outputs of one name, told apart by their order
                     wire[r] = f"{u}.{k}{n + 1 if n else ''}"
-            if e.get("_name") == "Build Array" and any(k == "array" for k, _ in _pairs(e.get("inputs"))):
+            if e.get("_name") == "Build Array" and any(k == "array" for k, _ in pairs(e.get("inputs"))):
                 e.set("concat", "true")
         if wire:
             for e in self.root.iter():
@@ -65,10 +66,10 @@ class Doc:
                         e.set(k, wire[e.get(k)])
                 for k in ("inputs", "outputs"):
                     if e.get(k):
-                        e.set(k, _join((a, wire.get(b, b)) for a, b in _pairs(e.get(k))))
+                        e.set(k, join((a, wire.get(b, b)) for a, b in pairs(e.get(k))))
             self.index()
         order = lambda m: m[1] + '"' + "|".join(sorted(m[2].split("|"))) + '"'
-        self.pis = [re.sub(r'(\b(?:latched|switch)=)"([^"]*)"', order, p) for p in self.pis]
+        self.settings = [re.sub(r'(\b(?:latched|switch)=)"([^"]*)"', order, p) for p in self.settings]
 
     def twin_key(self, t):
         p = self.up[t.get("uid")]
@@ -133,17 +134,17 @@ class Doc:
                     e.set(k, wire(e.get(k)))
             for k in ("inputs", "outputs"):
                 if e.get(k):
-                    e.set(k, _join((a, wire(b)) for a, b in _pairs(e.get(k))))
-        self.pis = [re.sub(r'\buid="(\d+)"', lambda m: f'uid="{new.get(m[1], m[1])}"', p) for p in self.pis]
+                    e.set(k, join((a, wire(b)) for a, b in pairs(e.get(k))))
+        self.settings = [re.sub(r'\buid="(\d+)"', lambda m: f'uid="{new.get(m[1], m[1])}"', p) for p in self.settings]
         self.index()
 
-    def text(self):
+    def text(self) -> Full:
         root = copy.deepcopy(self.root)
         del root.attrib["uid"]
         for e in root.iter("Tunnel"):
             if wire := e.attrib.pop("condin", None):
                 e.set("cond", wire)
-        return ET.tostring(root, encoding="unicode") + "\n" + "\n".join(self.pis) + "\n"
+        return lvtext.spell(root, self.settings)
 
 
 def _sequence(e):
@@ -159,7 +160,7 @@ def moving(e):
 def reads(e):
     """[(terminal, wire)] that end at this element."""
     return ([(k, e.get(k)) for k in SINK if e.get(k)]
-            + [(k, r) for k, r in _pairs(e.get("inputs")) if r])
+            + [(k, r) for k, r in pairs(e.get("inputs")) if r])
 
 
 def _alike(a, b):
@@ -255,7 +256,7 @@ def _numbered(pairs):
 def _inputs(e):
     """{(terminal, how many of that name before): (terminal as it is spelled, wire)}"""
     plain = lambda k: k if e.get("_name") != "Bundle" or k == "cluster" else "element"    # named after what is wired there, or not
-    return _numbered((plain(k), (k, r)) for k, r in _pairs(e.get("inputs")))
+    return _numbered((plain(k), (k, r)) for k, r in pairs(e.get("inputs")))
 
 
 def fields(e, doc):
@@ -265,7 +266,7 @@ def fields(e, doc):
     if e.tag != "VI":
         d["in", ""] = doc.up[e.get("uid")].get("uid")
     if "outputs" in e.attrib:
-        d["outputs", ""] = ",".join(a for a, _ in _pairs(e.get("outputs")))
+        d["outputs", ""] = ",".join(a for a, _ in pairs(e.get("outputs")))
     d |= {("wire", k): r or "" for k, (_, r) in _inputs(e).items()}
     return d | {("wire", (k, 0)): e.get(k) or "" for k in SINK if k in e.attrib}
 
@@ -307,9 +308,9 @@ def _label(field):
     return f"input {k[0]}{f' [{k[1]}]' if k[1] else ''}" if kind == "wire" else {"in": "lies in"}.get(kind, k or kind)
 
 
-def changes(a, b):
-    """Lines that say how to get from version a to version b. uids are those of b, removed objects have those of a."""
-    a, b = Doc(a), Doc(b)
+def changes(old: Full, new: Full) -> list[str]:
+    """Lines that say how to get from the old version to the new one. uids are those of the new one, removed objects have those of the old."""
+    a, b = Doc(old), Doc(new)
     was = align(b, a)
     out = []
     copies = lambda e, d: e.tag == "Tunnel" and d.up[e.get("uid")].tag in FRAME and not any(r for _, r in reads(e))
@@ -328,18 +329,18 @@ def changes(a, b):
             if x.get(k) != y.get(k) and (x.get(k) or y.get(k) or k[0] == "is"):
                 out.append(f"~ {name(e, b)}: {_label(k)} {_say(k, x.get(k), a, was)} -> {_say(k, y.get(k), b, {})}")
     skip = lambda p: re.search(r"linkcheck|window|paneflags|pane=|status=", p) or (m := re.search(r'uid="(\d+)"', p)) and not (m[1] in a.el and m[1] in b.el)
-    sa, sb = ([p for p in d.pis if not skip(p)] for d in (a, b))
+    sa, sb = ([p for p in d.settings if not skip(p)] for d in (a, b))
     out += [f"- {p}" for p in sa if p not in sb] + [f"+ {p}" for p in sb if p not in sa]
     return out
 
 
-def changed(a, b):
-    """(the uids in version b of what is new or different there, how many objects of version a are gone)"""
-    a, b = Doc(a), Doc(b)
+def changed(old: Full, new: Full) -> tuple[list[str], int]:
+    """(the uids in the new version of what is new or different there, how many objects of the old one are gone)"""
+    a, b = Doc(old), Doc(new)
     align(b, a)
     copies = lambda e, d: e.tag == "Tunnel" and d.up[e.get("uid")].tag in FRAME and not any(r for _, r in reads(e))
-    new = [u for u, e in b.el.items() if e.tag != "VI" and not copies(e, b) and (u not in a.el or fields(a.el[u], a) != fields(e, b))]
-    return new, sum(u not in b.el and not copies(e, a) for u, e in a.el.items())
+    found = [u for u, e in b.el.items() if e.tag != "VI" and not copies(e, b) and (u not in a.el or fields(a.el[u], a) != fields(e, b))]
+    return found, sum(u not in b.el and not copies(e, a) for u, e in a.el.items())
 
 
 def _wired(e, doc, was):
@@ -352,7 +353,7 @@ def _wired(e, doc, was):
 
 # ---- three-way -------------------------------------------------------------------------------------------------------
 
-def merge(base, ours, theirs):
+def merge(base: Full, ours: Full, theirs: Full) -> tuple[Full, list[str]]:
     b, o, t = Doc(base), Doc(ours), Doc(theirs)
     first = align(b, t)
     known = set(b.el) & set(t.el)
@@ -436,7 +437,7 @@ def merge(base, ours, theirs):
         merged[u] = result
 
     _rebuild(out, merged, (o, t), tell)
-    out.pis = _settings(b, o, t, out, clash)
+    out.settings = _settings(b, o, t, out, clash)
     return out.text(), clash
 
 
@@ -451,7 +452,7 @@ def _rebuild(out, merged, sources, tell):
     spelled = {}
     for d in reversed(sources):
         for u, e in d.el.items():
-            for k, r in _numbered(_pairs(e.get("outputs"))).items():
+            for k, r in _numbered(pairs(e.get("outputs"))).items():
                 if r:
                     spelled[u, k] = r
     for u, e in list(out.el.items()):
@@ -475,7 +476,7 @@ def _rebuild(out, merged, sources, tell):
         called = {k: a for d in reversed(sources) if u in d.el for k, (a, _) in _inputs(d.el[u]).items()}
         ins = [(called.get(k, k[0]), r) for k, r in ins if k[0] not in SINK]
         if ins:
-            e.set("inputs", _join(ins))
+            e.set("inputs", join(ins))
         else:
             e.attrib.pop("inputs", None)
     _tunnels(out, sources, tell)
@@ -484,18 +485,18 @@ def _rebuild(out, merged, sources, tell):
             if e.get(k) and e.get(k).partition(".")[0] not in out.el:
                 tell(e, out, f"{k} is read from an object that was removed. Not wired")
                 e.set(k, "")
-        pairs = _pairs(e.get("inputs"))
-        for i, (a, r) in enumerate(pairs):
+        ins = pairs(e.get("inputs"))
+        for i, (a, r) in enumerate(ins):
             if r and r.partition(".")[0] not in out.el:
                 d = next(d for d in sources if r.partition(".")[0] in d.el)
                 tell(e, out, f"input {a} comes from {name(d.el[r.partition('.')[0]], d)}, which the other side removed. Not wired")
-                pairs[i] = (a, "")
-        if pairs:
-            e.set("inputs", _join(pairs))
+                ins[i] = (a, "")
+        if ins:
+            e.set("inputs", join(ins))
     used = {r for e in out.root.iter() for _, r in reads(e)}
     for u, e in out.el.items():
         if (names := merged.get(u, {}).get(("outputs", ""))) is not None:
-            e.set("outputs", _join((k[0], r if (r := spelled.get((u, k), "")) in used else "") for k in _numbered((n, 0) for n in names.split(",")) if names))
+            e.set("outputs", join((k[0], r if (r := spelled.get((u, k), "")) in used else "") for k in _numbered((n, 0) for n in names.split(",")) if names))
         for k in SOURCE:
             if any(k in d.el[u].attrib for d in sources if u in d.el):
                 wire = next((d.el[u].get(k) for d in sources if u in d.el and d.el[u].get(k)), "")
@@ -554,7 +555,7 @@ def _settings(b, o, t, out, clash):
     """The `<?lvmcp ...?>` lines: three-way too. Window position, link dates and what was not found on this machine are
     those of ours."""
     key = lambda p: (p.split()[1], *re.findall(r'\b(?:uid|name)="([^"]*)"', p)[:1])
-    x, y, z = ({key(p): p for p in d.pis} for d in (b, o, t))
+    x, y, z = ({key(p): p for p in d.settings} for d in (b, o, t))
     res = []
     for k in [*y, *(k for k in z if k not in y)]:
         if len(k) > 1 and k[1].isdigit() and k[1] not in out.el:

@@ -63,6 +63,7 @@ import lvfile  # noqa: E402  before the others: it sets the path to the engine
 import lvkeep  # noqa: E402
 import lvtext  # noqa: E402
 from lvfile import CACHE, HERE, CannotRepack, Fail, opened  # noqa: E402
+from lvtext import Compact, Full  # noqa: E402
 
 LABVIEW = Path(r"C:\Program Files\National Instruments")
 ADDONS = Path(r"C:\Program Files\NI\LVAddons")
@@ -76,30 +77,6 @@ def win(path):
     """A Windows path from what a shell hands over, /mnt/c/... from WSL included."""
     m = re.match(r"/(?:mnt/)?([a-zA-Z])(/.*)?$", path)
     return Path(f"{m[1]}:{m[2] or '/'}" if m else path).absolute()
-
-
-def _attr(s):
-    """Text for an XML attribute in double quotes."""
-    return html.escape(s, quote=False).replace('"', "&quot;")
-
-
-def to_compact(full_xml, vi):
-    """What an agent reads. Typedef paths become relative to the VI's folder."""
-    def rel(m):
-        path = m[1].replace(r"\5C", "\\")
-        with contextlib.suppress(ValueError):
-            short = os.path.relpath(path, vi.parent).replace("\\", "/")
-            if len(short) < len(path):
-                return f'ctl="{short}"'
-        return f'ctl="{path}"'.replace("\\", "/")
-    return re.sub(r'ctl="([^"]+)"', rel, lvtext.pack(full_xml))
-
-
-def from_compact(text, vi):
-    if m := re.search(r"array(?:\.\d)?\{array", text):
-        raise Fail(f"'{m[0]}...': LabVIEW has no array of arrays. Two dimensions are array.2{{double}}, value [[1,2],[3,4]].")
-    full = lambda m: 'ctl="' + os.path.normpath(vi.parent / m[1].replace(r"\5C", "\\")).replace("\\", r"\5C") + '"'
-    return re.sub(r'ctl="([^"]+)"', full, lvtext.unpack(text))
 
 
 # ---- LabVIEW, on demand ---------------------------------------------------------------------------------------------
@@ -477,8 +454,8 @@ def _helper(name, **places):
         CACHE.mkdir(parents=True, exist_ok=True)
         text = src.read_text(encoding="utf8")
         for k, x in places.items():
-            text = text.replace(f"@{k}@", _attr(x))
-        lvfile.compose(from_compact(text, vi), vi)
+            text = text.replace(f"@{k}@", lvtext.attr(x))
+        lvfile.compose(lvtext.from_compact(Compact(text), vi), vi)
     return vi
 
 
@@ -722,15 +699,15 @@ def outline(root):
     return "\n".join(lines)
 
 
-def _ctl_text(ctl):
+def _ctl_text(ctl: Path) -> Compact:
     """A type definition as text: the type that its users get."""
     kind = lvfile.read_type(ctl)
-    return f'<Typedef _name="{_attr(ctl.name)}" type="{_attr(kind)}"/>\n'
+    return Compact(f'<Typedef _name="{lvtext.attr(ctl.name)}" type="{lvtext.attr(kind)}"/>\n')
 
 
-def _text(p):
+def _text(p: Path) -> Compact:
     """What an agent reads of a file: a VI as compact AIXML, a .ctl as the type it defines."""
-    return _ctl_text(p) if p.suffix.lower() == ".ctl" else to_compact(lvfile.read(p), p)
+    return _ctl_text(p) if p.suffix.lower() == ".ctl" else lvtext.to_compact(lvfile.read(p), p)
 
 
 def cmd_read(paths, opt):
@@ -758,11 +735,7 @@ def cmd_read(paths, opt):
         print(text.rstrip())
 
 
-def _elements(root):
-    return {e.get("uid"): e for e in root.iter() if e.get("uid")}
-
-
-def _only_constants(old, new):
+def _only_constants(old: Full, new: Full):
     """The constants whose value changed, when nothing else did. None otherwise."""
     a, b = ([e for e in ET.fromstring(lvtext.pack(t)).iter()] for t in (old, new))
     if len(a) != len(b):
@@ -778,11 +751,11 @@ def _only_constants(old, new):
     return changed
 
 
-def patch_constants(vi, changed, new_xml, out):
+def patch_constants(vi: Path, changed, new: Full, out: Path) -> bool:
     """Write new constant values into a copy of the VI and touch nothing else, so the layout stays as drawn.
     False when one of them cannot be found or encoded; the caller then rebuilds."""
     import aixml2vi
-    full = _elements(ET.fromstring(lvtext.PI.sub("", new_xml)))
+    full = lvtext.elements(lvtext.parse(new))
     with opened(vi) as f:
         by_uid = {}
         for dco in f.diagram.iter("dco"):
@@ -804,7 +777,7 @@ def patch_constants(vi, changed, new_xml, out):
             f.save(out)
         except CannotRepack:
             return False
-    values = {u: e.get("value") for u, e in _elements(ET.fromstring(lvtext.PI.sub("", lvfile.read(out)))).items()}
+    values = {u: e.get("value") for u, e in lvtext.elements(lvtext.parse(lvfile.read(out))).items()}
     return all(values.get(c.get("uid")) == full[c.get("uid")].get("value") for c in changed)
 
 
@@ -812,7 +785,7 @@ TAG = re.compile(r'<(\w+)((?:\s+[\w:.-]+="[^"]*")*)\s*/?>')
 WISH = re.compile(r'\s+(near|below|push)="([^"]*)"')
 
 
-def _wishes(text, have, comments=False):
+def _wishes(text: Full, have, comments=False):
     """Take near="UID", below="UID" and push="right" or "down" off the elements that are not comments, or with
     `comments` off the comments: (the text, {uid: ("near", "below" or None, UID or None, the push or None)} for those
     of them that the old VI, which has the uids `have`, does not hold, the uids of those that it holds).
@@ -832,26 +805,26 @@ def _wishes(text, have, comments=False):
         else:
             raise Fail(f'<{m[1]}> with {" ".join(f"{k}=" for k in said)} needs a uid of its own, one that lv read does not show.')
         return m[0].replace(m[2], WISH.sub("", m[2]))
-    return TAG.sub(tag, text), found, there
+    return Full(TAG.sub(tag, text)), found, there
 
 
-def _numbered(text):
+def _numbered(text: Full) -> Full:
     """Give each comment without a uid one that is free: the checks after a rebuild find an object by its uid."""
     top = max([int(u) for u in re.findall(r'\buid="(\d+)"', text)] + [0])
     count = iter(range(top + 1, top + 1 + text.count("<FreeLabel")))
-    return re.sub(r"<FreeLabel\b(?![^>]*\buid=)", lambda m: f'<FreeLabel uid="{next(count)}"', text)
+    return Full(re.sub(r"<FreeLabel\b(?![^>]*\buid=)", lambda m: f'<FreeLabel uid="{next(count)}"', text))
 
 
-def _comments(text):
+def _comments(text: Full) -> tuple[Full, list[ET.Element]]:
     """(the document without its comments, the comments). Each comment has its uid_parent."""
-    root = ET.fromstring(lvtext.PI.sub("", text).strip())
+    root = lvtext.parse(text)
     found = [(p, e) for p in root.iter() for e in p.findall("FreeLabel")]
     for p, e in found:
         p.remove(e)
-    return ET.tostring(root, encoding="unicode"), [e for _, e in found]
+    return lvtext.spell(root), [e for _, e in found]
 
 
-def _only_comments(old, new):
+def _only_comments(old: Full, new: Full):
     """(constants with a new value, comments added, comments with new words, uids of comments removed) when the edit
     is nothing but that. None otherwise, and for a comment with an arrow that comes, goes or moves."""
     (a, was), (b, now) = _comments(old), _comments(new)
@@ -1044,19 +1017,20 @@ def _in_place(lv, v, edit, new, draft):
     return ", ".join(did) + " in place, layout kept", notes
 
 
-def _trailers(old_xml, new_xml):
+def _trailers(old: Full, new: Full) -> Full:
     """The settings AIXML has no element for (reentrancy, window, pane pattern, link paths), from the VI replaced."""
-    uids = set(_elements(ET.fromstring(new_xml)))
-    keep = [p.strip() for p in lvtext.PI.findall(old_xml) if not (m := re.search(r'\buid="(\d+)"', p)) or m[1] in uids]
-    return new_xml.rstrip() + "\n" + "\n".join(keep) + "\n"
+    root = lvtext.parse(new)
+    uids = lvtext.elements(root)
+    keep = [p for p in lvtext.settings(old) if not (m := re.search(r'\buid="(\d+)"', p)) or m[1] in uids]
+    return lvtext.spell(root, keep)
 
 
-def _relink(lv, wanted, draft):
+def _relink(lv, wanted: Full, draft: Path):
     """Have LabVIEW put back the typedef links that the composer cannot write: a typedef in a typedef, an array, a
     member of a library. Returns (notes, uids that LabVIEW replaced by a linked object)."""
     import aixml2vi
-    have, jobs = _elements(ET.fromstring(lvtext.PI.sub("", lvfile.read(draft)))), []
-    for u, e in _elements(ET.fromstring(lvtext.PI.sub("", wanted))).items():
+    have, jobs = lvtext.elements(lvtext.parse(lvfile.read(draft))), []
+    for u, e in lvtext.elements(lvtext.parse(wanted)).items():
         if e.get("ctl") and u in have and not have[u].get("ctl"):
             ctl = Path(e.get("ctl").replace(r"\5C", "\\"))
             defined = aixml2vi.ctl_typedef(str(ctl))[0]
@@ -1082,7 +1056,7 @@ def _settle(lv, draft):
     shutil.copyfile(draft, saved)
     try:
         lv.arrange(saved, [])
-        a, b = (list(ET.fromstring(lvtext.PI.sub("", lvfile.read(f))).iter()) for f in (draft, saved))
+        a, b = (list(lvtext.parse(lvfile.read(f)).iter()) for f in (draft, saved))
         back = {y.get("uid"): x.get("uid") for x, y in zip(a, b) if x.get("uid") != y.get("uid")}
         if len(a) != len(b) or not back or not all((u or "").isdigit() for pair in back.items() for u in pair):
             return draft
@@ -1118,7 +1092,7 @@ def _leftovers(v):
         _drop(v.with_name(f"{v.stem}.{end}"))
 
 
-def _lost(wanted, draft, relinked=()):
+def _lost(wanted: Full, draft: Path, relinked=()):
     """Objects and wires of the text that the file does not have."""
     import lvmerge
     if re.search(r'\buid="[^"]*[^0-9"]', wanted):  # named by the author: the file has numbers, nothing to compare by
@@ -1192,10 +1166,10 @@ def cmd_write(paths, opt):
             draft = v.with_name(f"{v.stem}.lv-draft.vi")
             try:
                 _leftovers(v)
-                old = lvfile.read(v) if v.exists() else ""
+                old = lvfile.read(v) if v.exists() else Full("")
                 have = set(re.findall(r'\buid="(\d+)"', old))
                 # near= and below= stay on the comments for now: those can go in without a rebuild
-                asked, wishes, there = _wishes(from_compact(x.read_text(encoding="utf8"), v), have)
+                asked, wishes, there = _wishes(lvtext.from_compact(Compact(x.read_text(encoding="utf8")), v), have)
                 new, more, _ = _wishes(_numbered(asked), have, comments=True)
                 if pushy := [u for u, w in more.items() if w[2]]:
                     raise Fail(f'push= on comment {pushy[0]}: push is for code. A comment goes to a free spot beside its near=.')
@@ -1224,7 +1198,7 @@ def cmd_write(paths, opt):
                         raise Fail("a global VI cannot be rebuilt, its users would lose their links. Change it in LabVIEW.")
                     else:
                         how, swap = "diagram rebuilt", True
-                        if not lvtext.PI.search(new):
+                        if not lvtext.settings(new):
                             new = _trailers(old, new)
                 if not done:
                     laid, notes = lvkeep.compose(new, draft, v, wishes, opt.get("--relayout")) if swap else lvfile.compose(new, draft)
@@ -1329,16 +1303,16 @@ def _outside(vi, old=None):
     return worse, [f"{x}. It was so before this edit" for u, (x, hidden) in got.items() if hidden and x not in worse]
 
 
-def _code(vi):
+def _code(vi: Path) -> str:
     """The VI as text without the name of the file."""
-    return to_compact(lvfile.read(vi), vi).partition(">")[2]
+    return lvtext.to_compact(lvfile.read(vi), vi).partition(">")[2]
 
 
 def _layout(lv, vi, s=None):
     """(what is on the diagram, uid -> geometry)"""
     import lvlayout
     s = s or lvlayout.scene(vi)
-    uids = [int(u) for u in _elements(s.root) if u.isdigit()]
+    uids = [int(u) for u in lvtext.elements(s.root) if u.isdigit()]
     return s, lv.geometry(vi, [*uids, *s.terminal.values(), *(w.uid for w in s.wires)])
 
 
@@ -1373,7 +1347,7 @@ def _steps(s, ops):
     steps, through = [], []
     point = lambda x: [int(n) for n in x.split(",")]
     by_name = {w.name: w for w in s.wires}
-    known = _elements(s.root)
+    known = lvtext.elements(s.root)
     for op in ops:
         try:
             what, *a = op.split()
@@ -1498,17 +1472,16 @@ def cmd_check(paths, opt):
 _plain = lambda s: re.sub(r"\\([0-9A-F]{2})", lambda m: chr(int(m[1], 16)), s)
 
 
-def _probe(full, probes):
+def _probe(full: Full, probes) -> Full:
     """The document with a tap on each probed wire: Flatten To XML into lv-tap.vi, on the diagram the wire starts on."""
-    tail = lvtext.PI.findall(full)
-    root = ET.fromstring(lvtext.PI.sub("", full).strip())
+    root = lvtext.parse(full)
     parent = {c: e for e in root.iter() for c in e}
     for n, probe in enumerate(probes):
         uid, _, want = probe.partition(".")
         e = next((e for e in root.iter() if e.get("uid") == uid), None)
         if e is None:
             raise Fail(f"no element with uid {uid}. Take it from lv read.")
-        outs = lvtext._pairs(e.get("outputs"))
+        outs = lvtext.pairs(e.get("outputs"))
         if e.tag == "Structure" and (count := e.get("count")):
             outs.append(("value", count))
         hit = [(a, b) for a, b in outs if not want or want in (a, _plain(a), (b or "").partition(".")[2])]
@@ -1517,7 +1490,7 @@ def _probe(full, probes):
         name, net = hit[0]
         if not net:
             net = f"{uid}.{name}"
-            e.set("outputs", lvtext._join((a, net if a == name else b) for a, b in outs))
+            e.set("outputs", lvtext.join((a, net if a == name else b) for a, b in outs))
         up = parent.get(e, root)
         if e.tag == "Structure" and net == e.get("count"):
             up = e
@@ -1530,13 +1503,13 @@ def _probe(full, probes):
         new("Constant", _name="probe", type="string", value=f"{n}", uid=f"{990000 + 3 * n}", outputs=f"value:{990000 + 3 * n}.value")
         new("Node", _name="Flatten To XML", inputs=f"anything:{net}", uid=f"{990001 + 3 * n}", outputs=f"xml string:{990001 + 3 * n}.xml")
         new("Call", target="lv-tap.vi", inputs=f"probe:{990000 + 3 * n}.value,xml:{990001 + 3 * n}.xml", outputs="", uid=f"{990002 + 3 * n}")
-    return ET.tostring(root, encoding="unicode") + "\n" + "\n".join(p.strip() for p in tail) + "\n"
+    return lvtext.spell(root, lvtext.settings(full))
 
 
 def cmd_run(args, opt):
     vi = win(args[0])
     full = lvfile.read(vi)
-    root = ET.fromstring(lvtext.PI.sub("", full))
+    root = lvtext.parse(full)
     controls, outputs = ([_plain(e.get("_name")) for e in root.iter(t)] for t in ("Control", "Indicator"))
     charts = {_plain(e.get("_name")): e.get("type") for e in root.iter("Indicator") if e.get("style") == "graph21717"}
     values = {}
@@ -1736,7 +1709,7 @@ def _pane(path):
     """A subVI's terminals as the Call element that uses it."""
     import resolve
     real = Path(path) if os.path.exists(path) else Path(resolve.materialize(path))
-    root = ET.fromstring(lvtext.PI.sub("", lvfile.read(real)))
+    root = lvtext.parse(lvfile.read(real))
     on = lambda tag: [e for e in root.iter(tag) if e.get("conIdx")]
     one = lambda e: f"{e.get('_name')} ({(e.get('type') or '')[:70]}{', required' if e.get('connection') == 'required' else ''})"
     return f"    in:  {'; '.join(map(one, on('Control'))) or '-'}\n    out: {'; '.join(map(one, on('Indicator'))) or '-'}"
@@ -1930,7 +1903,7 @@ def cmd_merge(args, opt):
         # A side that changed nothing: the file of the other side is the merge, with its look and layout.
         whole = ours if not lvmerge.changes(b, t) else theirs if not lvmerge.changes(b, o) else None
         text, clashes = lvmerge.merge(b, o, t)
-        text = text.replace(f'_name="{html.escape(ours.name, quote=False)}"', f'_name="{html.escape(v.name, quote=False)}"', 1)  # ours may be a copy out of git
+        text = Full(text.replace(f'_name="{html.escape(ours.name, quote=False)}"', f'_name="{html.escape(v.name, quote=False)}"', 1))  # ours may be a copy out of git
         if whole or v != here:
             draft = v.with_name(f"{v.stem}.lv-draft.vi")
             shutil.copyfile(whole or ours, draft)
@@ -1942,7 +1915,7 @@ def cmd_merge(args, opt):
             print(f"{v.name}: only {'ours' if whole == ours else 'theirs'} changed the code or the panel, that file is taken as it is")
             return 0
         x = v.with_name(f"{v.stem}.merge.xml")
-        x.write_text(to_compact(text, v), encoding="utf8")
+        x.write_text(lvtext.to_compact(text, v), encoding="utf8")
     if not clashes and not cmd_write([str(x), str(v)], {"--replace": True}):
         x.unlink()
         return 0

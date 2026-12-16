@@ -23,6 +23,7 @@ from pathlib import Path
 
 import lvfile  # first: it sets the path to the engine
 from lvfile import Fail, opened
+from lvtext import Full
 import harvest_parts
 import lvheap
 import wire_route
@@ -114,12 +115,12 @@ class Heap:
         return out
 
 
-def compose(full_xml, vi, old, wishes=None, relayout=False):
+def compose(text: Full, vi: Path, old: Path, wishes=None, relayout=False) -> tuple[str, list[str]]:
     """Build the VI like lvfile.compose, laid out like the VI `old`, with the new objects where `wishes` say (see Keep).
     When the old layout cannot be kept, the whole diagram is laid out anew only with `relayout`: that moves everything
     someone drew."""
     try:
-        return lvfile.compose(full_xml, vi, Keep(old, wishes))
+        return lvfile.compose(text, vi, Keep(old, wishes))
     except Exception as e:
         if "UNSUPPORTED" in str(e):
             raise
@@ -127,7 +128,7 @@ def compose(full_xml, vi, old, wishes=None, relayout=False):
             import traceback
             traceback.print_exc()
         why = e
-    made = lvfile.compose(full_xml, vi)                       # this fails when it is the text that is wrong
+    made = lvfile.compose(text, vi)                       # this fails when it is the text that is wrong
     if relayout:
         return made
     vi.unlink()

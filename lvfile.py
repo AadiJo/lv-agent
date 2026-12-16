@@ -30,6 +30,8 @@ os.environ.setdefault("LABVIEWMCP_CACHE_DIR", str(CACHE))
 import lvheap  # noqa: E402
 import worker  # noqa: E402
 
+from lvtext import Full  # noqa: E402
+
 lvheap.run_pylabview = worker._inproc_pylabview  # no second python per VI, whoever extracts one
 
 
@@ -57,8 +59,8 @@ def _engine(module: str, argv: list[str]) -> tuple[int, str, str]:
     return code or 0, out.getvalue(), err.getvalue()
 
 
-def read(vi: Path) -> str:
-    """The VI as full AIXML."""
+def read(vi: Path) -> Full:
+    """The text of the VI."""
     if not vi.is_file():
         raise Fail(f"no such file: {vi}")
     with tempfile.TemporaryDirectory() as tmp:
@@ -66,7 +68,7 @@ def read(vi: Path) -> str:
         code, so, se = _engine("vi2aixml", [str(vi), str(out)])
         if code or not (out.exists() or so):
             raise Fail(f"cannot read {vi.name}: {(se or so).strip()[-600:]}")
-        return out.read_text(encoding="utf8") if out.exists() else so
+        return Full(out.read_text(encoding="utf8") if out.exists() else so)
 
 
 def read_type(ctl: Path) -> str:
@@ -80,16 +82,16 @@ def read_type(ctl: Path) -> str:
     return kind
 
 
-def compose(full_xml: str, vi: Path, keep=None) -> tuple[str, list[str]]:
-    """Build the VI from full AIXML. `keep` is the lvkeep.Keep that puts an old layout back, see lvkeep.compose.
+def compose(text: Full, vi: Path, keep=None) -> tuple[str, list[str]]:
+    """Build the VI from its text. `keep` is the lvkeep.Keep that puts an old layout back, see lvkeep.compose.
     Returns (how it was laid out, what the composer had to leave out)."""
     import aixml2vi
     aixml2vi.Composer.keep = keep
-    aixml2vi.Composer.reserved = {int(u) for u in re.findall(r'\buid="(\d+)"', full_xml)}
+    aixml2vi.Composer.reserved = {int(u) for u in re.findall(r'\buid="(\d+)"', text)}
     try:
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "in.xml"
-            src.write_text(full_xml, encoding="utf8")
+            src.write_text(text, encoding="utf8")
             code, so, se = _engine("aixml2vi", [str(src), str(vi)])
     finally:
         aixml2vi.Composer.keep = None
