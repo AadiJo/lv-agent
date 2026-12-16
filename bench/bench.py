@@ -171,7 +171,7 @@ def script(work, project, labview, lv_root):
     if not labview:
         return
     yield "write new", ["write", x, work / "new.vi"], [work / "new.vi"]
-    _tool(lv_root, "read", work / "new.vi", "-o", edit)
+    _prepare(lv_root, "read", work / "new.vi", "-o", edit)
     edit.write_text(edit.read_text(encoding="utf8").replace('uid="3" value="2"', 'uid="3" value="3"'), encoding="utf8")
     yield "write in place", ["write", edit, work / "new.vi", "--replace"], [work / "new.vi"]
     yield "write rebuild", ["write", rebuilt, work / "new.vi", "--replace"], [work / "new.vi"]
@@ -200,7 +200,7 @@ def _edit(lv_root, work, name, *changes, of="laid.vi"):
     the uids that LabVIEW gave them, so a change that names one is a pattern."""
     x, v = work / f"{name}.xml", work / f"{name}.vi"
     shutil.copyfile(work / of, v)
-    _tool(lv_root, "read", v, "-o", x)
+    _prepare(lv_root, "read", v, "-o", x)
     text = x.read_text(encoding="utf8")
     for old, new in changes:
         text, n = re.subn(old, new, text)
@@ -212,7 +212,7 @@ def _edit(lv_root, work, name, *changes, of="laid.vi"):
 def _placement(work, lv_root):
     """Where new code and comments go, and the operations of lv layout."""
     shutil.copyfile(work / "new.vi", work / "laid.vi")
-    _tool(lv_root, "write", work / "scale.xml", work / "laid.vi", "--replace")
+    _prepare(lv_root, "write", work / "scale.xml", work / "laid.vi", "--replace")
     node = '<Node _name="Increment" uid="41" {} inputs="x:7" outputs="x+1"/>'
     after = lambda where: (r'outputs="x\*y"/>', r"\g<0>" + node.format(where))
     out = ('mode="index" in="7"', 'mode="index" in="41"')
@@ -279,7 +279,7 @@ def _refusals(work, lv_root):
  </Structure>
 </VI>
 ''', encoding="utf8")
-    _tool(lv_root, "write", work / "endless.xml", work / "endless.vi")
+    _prepare(lv_root, "write", work / "endless.xml", work / "endless.vi")
     yield "run endless", ["run", work / "endless.vi", "--seconds", "1"], []
     yield "run no such control", ["run", v, "gain=1"], []
     yield "run no such probe", ["run", v, "--probe", "999"], []
@@ -290,7 +290,7 @@ def _merges(work, lv_root):
         ("three", ('uid="3" value="2"', 'uid="3" value="3"')), ("four", ('uid="3" value="2"', 'uid="3" value="4"')),
         ("more", (r'outputs="x\*y"/>', r'\g<0><Node _name="Increment" uid="41" inputs="x:7" outputs="x+1"/>'))))
     for x, v in (three, four, more):
-        _tool(lv_root, "write", x, v, "--replace")
+        _prepare(lv_root, "write", x, v, "--replace")
     base, (_, three), (_, four), (_, more) = work / "laid.vi", three, four, more
     yield "merge both", ["merge", base, three, more, "-o", work / "both.vi"], [work / "both.vi"]
     yield "merge conflict", ["merge", base, three, four, "-o", work / "clash.vi"], [work / "clash.vi", work / "clash.merge.xml"]
@@ -307,6 +307,12 @@ def _tool(lv_root, *args, env=None):
     t = time.perf_counter()
     r = subprocess.run([str(_python(lv_root)), str(lv_root / "lv.py"), *map(str, args)], capture_output=True, env=env)
     return time.perf_counter() - t, r.returncode, (r.stdout + r.stderr).decode("utf8", "replace")
+
+
+def _prepare(lv_root, *args):
+    """A command that only makes what the next step needs. The steps after a failed one would measure something else."""
+    _, code, said = _tool(lv_root, *args)
+    assert code == 0, f"lv {' '.join(map(str, args))}: exit {code}: {said}"
 
 
 def _result(f, lv_root, labview):
@@ -341,9 +347,8 @@ def cli(root, out, lv_root, runs, labview, first):
         shutil.copyfile(project / BIG, work / "big.vi")
         shutil.copyfile(project / BIG, work / "big2.vi")
         for a, b in (("scale.xml", "scale.vi"), ("rebuilt.xml", "changed.vi")):
-            _tool(lv_root, "write", work / a, work / b, "--no-check")
-        big = _tool(lv_root, "read", work / "big.vi", "-o", work / "bigedit.xml")
-        assert big[1] == 0, big[2]
+            _prepare(lv_root, "write", work / a, work / b, "--no-check")
+        _prepare(lv_root, "read", work / "big.vi", "-o", work / "bigedit.xml")
         t = (work / "bigedit.xml").read_text(encoding="utf8")
         (work / "bigedit.xml").write_text(re.sub(r'(<Constant type="(?:double|int32)" uid="\d+" value=")[^"]*', r"\g<1>7", t, count=1), encoding="utf8")
         for f in ("scale.vi", "new.vi"):                      # the version that `see --changed` compares with
@@ -367,7 +372,7 @@ def cli(root, out, lv_root, runs, labview, first):
                 res[name] = got
             elif got != res[name]:
                 res[name].setdefault("varies", []).append(got)
-            print(f"{took:7.2f} s  {name}{'' if code == 0 else f'  exit {code}'}", flush=True)
+            print(f"{took:7.2f} s  {name}{'' if code == 0 else f'  exit {code}: {said.strip()[-300:]}'}", flush=True)
     out.write_text(json.dumps({"kind": "cli", "labview": labview, "results": res, "times": times}, indent=1), encoding="utf8")
 
 
