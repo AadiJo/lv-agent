@@ -12,10 +12,10 @@ on by the room the new code takes, as Ctrl+drag does, and a structure that grows
 What the text does not hold stays as it was too: the look of controls, constants and labels, typedefs, decorations, pictures, the
 pages of a tab control, the icon, the window and the VI properties.
 
-Rectangles are lvdiagram.Box, relative to the diagram that holds the object.
+What it knows of the old VI comes from lvold.Old. Rectangles are lvdiagram.Box, relative to the diagram that holds
+the object.
 """
 import copy
-import json
 import os
 import struct
 import xml.etree.ElementTree as ET
@@ -23,17 +23,16 @@ from pathlib import Path
 
 import lvfile  # first: it sets the path to the engine
 from lvdiagram import Heap, hits, put, rect
-from lvfile import Fail, opened
+from lvfile import Fail
+from lvold import Old, target
 from lvtext import Full
 from lvwire import bend, stretch
-import harvest_parts
 import lvheap
 
 GAP = 24        # between a new object and its neighbours
 EDGE = 12       # between an object and its structure's border
 
 SOURCES = "Constant", "FixedConst", "Control"
-DRAWN = "cosm", "multiCosm", "bigMultiCosm"                   # pictures, frames and lines
 
 
 def linked(e):
@@ -79,131 +78,13 @@ class Keep:
         """`wishes` says where new objects go: {uid: ("near", "below" or None, uid of the object to go by or None,
         "right", "down" or None: the way it pushes what is there)}."""
         self.wishes = wishes or {}
-        import vi2aixml
-        with opened(vi) as f:
-            r = f.reader()
-            root = r.read()
-            vi2aixml.set_typedef_ctls(root, r.b.main, str(vi))
-            self.shift, self.pages = {}, {}
-            self.controls = self.cut(r.b)
-            self.links = {(tag, int(o.text, 0)): p for tag in ("FPHP", "BDHP") for p in r.b.main.iterfind(f".//{tag}/TDCC")
-                          for o in p.iter("Offset")}
-            self.ctls = {self.target(p): (p, r.b.tree(r.b.flat_of_consolidated(int(p.find("TypeDesc").get("TypeID")))))
-                         for p in r.b.main.iter("VICC")}
-            self.typedefs = []                                # (object in the new VI, its old link), see link()
-            self.decorations = self.drawn(r.b)
-            full = {e.get("uid"): e for e in r.b.bd.iter("SL__arrayElement") if len(e)}
-            self.arrows = {u: (self.part(r.b, a), a.find("attachedObject").get("uid")) for u, e in full.items()
-                           if e.get("class") == "label" and e.find("attachment") is not None
-                           and (a := full.get(e.find("attachment").get("uid"))) is not None and a.find("attachedObject") is not None}
-            self.pictures = {}                                # uid of a diagram -> what is drawn on it, uid -> picture
-            for d in r.b.bd.iter():
-                for p in d.find("zPlaneList") or () if d.get("class") == "diag" else ():
-                    if p.get("class") in DRAWN and p.find("partID") is None:
-                        self.pictures.setdefault(d.get("uid"), {})[p.get("uid")] = self.part(r.b, p)
-            calls = [n for n in r.b.bd.iter("SL__arrayElement") if n.get("class") == "polyIUse" and n.find("connectorTM") is not None]
-            self.calls = {n.get("uid"): r.b.heap_type_tree(int(lvheap.TYPEID_RE.fullmatch(n.findtext("connectorTM")).group(1))) for n in calls}
-            self.selectors = {n.get("uid"): (self.part(r.b, n.find("instanceSelector")), harvest_parts.resolve_types(r.b, n.find("instanceSelector")))
-                              for n in calls if n.find("instanceSelector") is not None}
-            self.polys = {self.target(p): (p, r.b.tree(r.b.flat_of_consolidated(int(p.find("TypeDesc").get("TypeID")))))
-                          for p in r.b.main.iter("VIPV")}
-            self.files = {s: (f.folder / s.get("File")).read_bytes() for s in r.b.main.iter("Section") if s.get("File")
-                          and (f.folder / s.get("File")).is_file()}
-        self.main = r.b.main
-        self.fp = r.b.fp
+        self.old = Old(vi)
+        self.typedefs = []                                    # (object in the new VI, its old link), see link()
         self.taken = set()                                    # ids of the new VI's controls that are the old one's own
-        self.heap = Heap(r.b.bd)
-        self.up = {e: p for p in r.b.bd.iter() for e in p}
-        self.text = {e.get("uid"): e for e in root.iter() if e.get("uid")}
-        self.owner = {t: o[0].get("uid") for t, o in r.term_owner.items() if isinstance(o, tuple)}
-        self.terminal = {u: t for t, u in self.owner.items() if self.heap.full.get(t) is not None and self.heap.full[t].get("class") == "fPTerm"}
         self.kept = self.new = 0
         self.led, self.grew = {}, []                          # see beside() and structure()
         self.asked, self.pushed, self.pushes, self.moved = 0, set(), [], 0   # see push() and shove()
         self.gaps = {}                                        # uid of an old diagram -> the pushes on it: [(k, line, by)]
-
-    # ---- the old VI ----------------------------------------------------------------------------------------------
-
-    def cut(self, b):
-        """Every control on the panel and constant on the diagram in the form of the composer's parts: uid -> (heap, its
-        types)."""
-        out = {}
-        for p in [*b.fp.iter("SL__arrayElement"), *b.bd.iter("SL__arrayElement")]:
-            if p.get("class") == "fPDCO" and p.find(".//*[@class='tabControl']") is not None:
-                p = self.emptied(p)
-            ddo = p.find("ddo") if p.get("class") == "fPDCO" else p.find("dco/ddo") if p.find("dco/ConstValue") is not None \
-                or p.find("dco[@class='bDConstDCO']") is not None else None
-            if ddo is None or any(e.get("class") in ("xControl", "udClassDDO") for e in p.iter()) \
-                    or ddo.get("class") == "typeDef" and p.find(".//*[@class='tabControl']") is not None:
-                continue                                      # the composer builds these, with their links
-            own = {e.get("uid") for e in p.iter() if e.get("class") or len(e) or e.text}
-            if any(e.get("uid") and e.get("uid") not in own for e in p.iter()):
-                continue                                      # it names an object elsewhere on the panel
-            out[ddo.get("uid")] = Keep.part(b, p), harvest_parts.resolve_types(b, p)
-        return out
-
-    def emptied(self, tab):
-        """A copy of a tab control without the controls on its pages. `self.pages` gets, for each page, what it shows
-        front to back: the uid of a control, None for a decoration, which stays in the copy."""
-        tab = copy.deepcopy(tab)
-        pages = self.pages[tab.find("ddo").get("uid")] = []
-        for z in tab.iterfind("ddo/pageList/*/zPlaneList"):
-            flat = []
-
-            def walk(objects, y, x):
-                for p in objects:
-                    if p.get("class") == "grouper" and p.find(".//*[@class='stdSubPanel']") is None:
-                        walk([q for q in p.find("partsList") if q.find("partID") is None], y + rect(p)[0], x + rect(p)[1])
-                        continue
-                    u = p.find("ddo").get("uid") if p.get("class") == "fPDCO" else None
-                    if y or x:
-                        if u:
-                            self.shift[u] = y, x
-                        else:
-                            t, l, h, w = rect(p)
-                            put(p, (t + y, l + x, h + y, w + x))
-                    flat.append((u, p))
-            walk(z, 0, 0)
-            z[:] = [p for u, p in flat if not u]
-            pages.append([u for u, _ in flat])
-        return tab
-
-    @staticmethod
-    def part(b, p):
-        """A copy of object p with the pictures and texts that it names in other sections of the file."""
-        heap = copy.deepcopy(p)
-        for k, got in (("_images", harvest_parts.dsim_images(b, harvest_parts.image_ids(p))),
-                       ("_piccs", harvest_parts.picc_sections(b, harvest_parts.picc_ids(p))),
-                       ("_strs", harvest_parts.str_sections(b, harvest_parts.variant_ids(p)))):
-            if got:
-                heap.set(k, json.dumps(got))
-        return heap
-
-    def drawn(self, b):
-        """What is on the panel, front to back: [(control's uid or None, the decoration or None)]. `self.shift` gets the
-        controls in a group, which count their place from the group's corner."""
-        out = []
-
-        def walk(objects, y, x):
-            for p in objects:
-                if p.get("class") == "fPDCO":
-                    u = p.find("ddo").get("uid")
-                    out.append((u, None))
-                    if y or x:
-                        self.shift[u] = y, x
-                elif p.get("class") == "grouper":
-                    if p.find(".//*[@class='stdSubPanel']") is None:
-                        t, l = rect(p)[:2]
-                        walk(p.find("partsList"), y + t, x + l)
-                elif p.get("class") in (*DRAWN, "label") and p.find("partID") is None:
-                    d = self.part(b, p)
-                    t, l, h, w = rect(d)
-                    put(d, (t + y, l + x, h + y, w + x))
-                    out.append((None, d))
-        pane = b.fp.find("root/paneHierarchy")
-        if pane is not None and pane.find("zPlaneList") is not None:
-            walk(pane.find("zPlaneList"), 0, 0)
-        return out
 
     # what the composer sets on any control: all else in its text must be as it was
     SET = {"_name", "value", "description", "conIdx", "connection", "visible", "disabled", "caption", "captionVisible",
@@ -212,7 +93,7 @@ class Keep:
     def control(self, c, el, tree):
         """The old VI's own control or constant for text element el, None when its type or style changed."""
         import aixml2vi
-        was, part = self.text.get(el.get("uid")), self.controls.get(el.get("uid"))
+        was, part = self.old.text.get(el.get("uid")), self.old.controls.get(el.get("uid"))
         look = lambda e: {k: v for k, v in e.attrib.items() if k not in self.SET}
         if part is None or was is None or was.tag != el.tag or look(was) != look(el):
             return None
@@ -221,13 +102,13 @@ class Keep:
         if aixml2vi.type_sig(bare(types[0])) != shape:
             return None
         links = [("FPHP" if el.tag != "Constant" else "BDHP", int(e.get("uid"))) for e in linked(part[0])]
-        if any(k not in self.links for k in links):
+        if any(k not in self.old.links for k in links):
             return None
         kind = next(p for p in ddo.find("partsList") if p.findtext("partID") == "8010") if ddo.get("class") == "typeDef" else ddo
         if el.tag == "Constant" and was.get("value") != el.get("value") and kind.get("class") not in ("stdColorNum", "stdRing", "stdBool"):
             return None                                       # its box was as wide as the old value
         heap = self.own(c, part)
-        self.typedefs += zip(linked(heap), (self.links[k] for k in links))
+        self.typedefs += zip(linked(heap), (self.old.links[k] for k in links))
         for i, t in enumerate(types):
             if not any(e.get("Type") == "TypeDef" for e in t.iter()):
                 types[i] = tree if aixml2vi.type_sig(t) == shape else t
@@ -241,7 +122,7 @@ class Keep:
 
     def fixed(self, c, el):
         """The old VI's own palette constant (pi, a tab) for text element el, as the composer's parts are."""
-        was, part = self.text.get(el.get("uid")), self.controls.get(el.get("uid"))
+        was, part = self.old.text.get(el.get("uid")), self.old.controls.get(el.get("uid"))
         if part is None or was is None or (was.tag, was.get("_name")) != (el.tag, el.get("_name")):
             return None
         return self.own(c, part), part[1], "the VI itself"
@@ -249,7 +130,7 @@ class Keep:
     def own(self, c, part):
         """A copy of an old object for the new VI, its fonts looked up in that VI's table."""
         heap = copy.deepcopy(part[0])
-        old, new = self.main.find("FTAB/Section"), c.main.find("FTAB/Section")
+        old, new = self.old.main.find("FTAB/Section"), c.main.find("FTAB/Section")
         if old is not None and new is not None:
             lead, at = int(old.get("Prop3") or 0), int(new.get("Prop3") or 0)
             look = lambda f: (f.attrib, f.findtext("Name"))
@@ -260,28 +141,16 @@ class Keep:
                     new.append(copy.deepcopy(font))
                 e.text = str(n)
         for e in heap.iter("*"):                              # the inside of a cluster constant goes by the place on the diagram
-            was = self.heap.full.get(e.get("uid")) if e.get("class") == "stdClust" else None
-            if was is not None and was.get("class") == "stdClust" and (at := c.cluster_frame(was, self.up)):
+            was = self.old.heap.full.get(e.get("uid")) if e.get("class") == "stdClust" else None
+            if was is not None and was.get("class") == "stdClust" and (at := c.cluster_frame(was, self.old.up)):
                 e.set(c.CLUSTER_ORIGIN, "%d,%d" % at)
-            was = self.heap.full.get(e.get("uid")) if e.get("class") == "indArr" else None
+            was = self.old.heap.full.get(e.get("uid")) if e.get("class") == "indArr" else None
             pair = [was.findtext(k) for k in ("nRC", "oRC")] if was is not None and was.get("class") == "indArr" else [None]
-            if all(pair) and (at := c.array_frame(was, self.up, None)[0]):   # and so do the elements an array shows
+            if all(pair) and (at := c.array_frame(was, self.old.up, None)[0]):   # and so do the elements an array shows
                 (t, l), (h, w) = at, lvheap.size_of(was)
                 pair = [int(n) for p in pair for n in p.strip("() ").split(",")]
                 e.set(c.OWN_PAIR, ",".join(str(n + o) for n, o in zip(pair, (l + w // 2, t + h // 2) * 2)))
         return c.instantiate("", part=(heap, part[1], ""))[0]
-
-    def old_rect(self, uid):
-        e = self.heap.full.get(self.terminal.get(uid, uid))
-        return rect(e) if uid in self.text and e is not None and e.find("bounds") is not None else None
-
-    def old_place(self, uid):
-        """An object's old rectangle in pixels of the whole diagram."""
-        r = self.old_rect(uid)
-        if r is None:
-            return None
-        y, x = self.heap.home[self.terminal.get(uid, uid)][1]
-        return r[0] + y, r[1] + x, r[2] + y, r[3] + x
 
     # ---- the new one ---------------------------------------------------------------------------------------------
 
@@ -307,10 +176,10 @@ class Keep:
         self.labels()
         self.panel()
         for tag in ("pBounds", "dBounds", "origin"):          # where the diagram's window is, how big, how far scrolled
-            a, b = self.heap.bd.find(tag), c.bd.find(tag)     # (and LabVIEW prints nothing at all with an arrow far outside it)
+            a, b = self.old.heap.bd.find(tag), c.bd.find(tag)     # (and LabVIEW prints nothing at all with an arrow far outside it)
             if a is not None and b is not None:
                 b.text = a.text
-        if n := sum(u not in self.same for ps in self.pictures.values() for u in ps):
+        if n := sum(u not in self.same for ps in self.old.pictures.values() for u in ps):
             c.report.append(f"{n} pictures or lines on the diagram left off, with the code around them")
         if self.grew:
             c.report.append(f"no free spot for the new code in {', '.join('#' + u for u in self.grew)}: it grew to the right or down, "
@@ -330,11 +199,11 @@ class Keep:
         at, new, old_ones, grown = {}, [], set(), []
         for obj, el in d.placed:
             u = el.get("uid")
-            old = self.old_place(u)
+            old = self.old.place(u)
             if old and el.tag not in ("Control", "Indicator", "Constant"):
                 self.same_size(obj)
-            if old and el.tag == "FreeLabel" and el.get("comment") == self.text[u].get("comment"):
-                self.same_text(obj, self.heap.full[u])
+            if old and el.tag == "FreeLabel" and el.get("comment") == self.old.text[u].get("comment"):
+                self.same_text(obj, self.old.heap.full[u])
             if old and el.tag == "FreeLabel":
                 self.same[u] = obj.get("uid")
             h, w = lvheap.size_of(obj)
@@ -390,8 +259,8 @@ class Keep:
 
     def was_on(self, d):
         """The old diagram of d: the one that most of what d holds was on. None when all of it is new."""
-        was = [self.heap.home[k][0] for _, el in d.placed if el.get("uid") in self.text
-               and (k := self.terminal.get(el.get("uid"), el.get("uid"))) in self.heap.home]
+        was = [self.old.heap.home[k][0] for _, el in d.placed if el.get("uid") in self.old.text
+               and (k := self.old.terminal.get(el.get("uid"), el.get("uid"))) in self.old.heap.home]
         return max(was, key=was.count) if was else None
 
     def hang(self, d):
@@ -400,10 +269,10 @@ class Keep:
         was = self.was_on(d)
         if was is None:
             return {}
-        old = self.pictures.get(was.get("uid"), {})
+        old = self.old.pictures.get(was.get("uid"), {})
         if any(u in self.same for u in old):                  # they went to another diagram already
             old = {}
-        here = {u: o for o, el in d.placed for u in (self.terminal.get(el.get("uid")), el.get("uid"))}
+        here = {u: o for o, el in d.placed for u in (self.old.terminal.get(el.get("uid")), el.get("uid"))}
         notes = {el.get("uid") for _, el in d.placed if el.tag == "FreeLabel"}
         out, after = {}, None
         for u in [p.get("uid") for p in was.find("zPlaneList")][::-1]:     # front to back, so from the back
@@ -427,11 +296,11 @@ class Keep:
         """Draw the arrow of each comment to what it is about again, where that is still there."""
         home = {o.get("uid"): (d.find("zPlaneList"), o) for d in self.c.bd.iter() if d.get("class") == "diag"
                 for o in d.find("zPlaneList") or () if o.get("class") == "label"}
-        for u, (arrow, to) in self.arrows.items():
+        for u, (arrow, to) in self.old.arrows.items():
             z, lab = home.get(self.same.get(u), (None, None))
             if lab is None:
                 continue
-            was, now = self.heap.full.get(to), self.now.full.get(to)
+            was, now = self.old.heap.full.get(to), self.now.full.get(to)
             to = self.same.get(to) or (to if now is not None and was.get("class") == now.get("class") else None)
             if to is None:
                 self.c.report.append(f"the arrow of comment {u} left off")
@@ -617,12 +486,12 @@ class Keep:
 
     def same_size(self, n):
         """A node with the terminals it had gets the size it had: a formula's box, the width of a Bundle By Name."""
-        was = self.heap.full.get(n.get("uid"))
+        was = self.old.heap.full.get(n.get("uid"))
         if n.get("uid") in self.inner or n.get("uid") in self.frames or was is None or was.get("class") != n.get("class"):
             return
         side = lambda h, e: sorted(((h.dco(t.get("uid")), int(h.full[t.get("uid")].findtext("dco/objFlags") or 0) & 1)
                                     for t in e.find("termList") or ()), key=lambda x: x[1])   # inputs and outputs can be mixed in the list
-        a, b = side(self.heap, was), side(self.now, n)
+        a, b = side(self.old.heap, was), side(self.now, n)
         if [(x is None, o) for x, o in a] != [(x is None, o) for x, o in b] or not a:
             return
         (t, l), (h, w), (h0, w0) = rect(n)[:2], lvheap.size_of(was), lvheap.size_of(n)
@@ -639,7 +508,7 @@ class Keep:
 
     def sequence(self, s, old):
         """Lay out a flat sequence, frame by frame. Returns its height, width and old rectangle."""
-        was, fs = self.heap.full.get(s.get("uid")), self.frames[s.get("uid")]
+        was, fs = self.old.heap.full.get(s.get("uid")), self.frames[s.get("uid")]
         before = list(was.find("sequenceList")) if old and was is not None and was.find("sequenceList") is not None else []
         if not before or len(before) != len(fs) or len(fs) > 1 and [b.find("diagramList")[0].get("uid") for b in before] != [e.get("uid") for _, _, e in fs]:
             return (*lvheap.size_of(s), old)                  # other frames: the composer's places in it, at the old spot
@@ -667,7 +536,7 @@ class Keep:
     def edge(self, out, ins):
         """Whether the old VI takes a value out of a flat sequence's frame by its top or bottom edge, and into the next
         frame the same way: then the composer does not lead it through the frames to the right."""
-        return all(t.get("uid") in self.text and (d := self.heap.dco(t.get("uid"))) is not None and d.get("class") == "seqTun"
+        return all(t.get("uid") in self.old.text and (d := self.old.heap.dco(t.get("uid"))) is not None and d.get("class") == "seqTun"
                    for t in (out, *ins))
 
     def showing(self, s, was, ds):
@@ -689,7 +558,7 @@ class Keep:
 
     def structure(self, s, el, old):
         """Lay out a structure's inside. Returns its height, width and old rectangle."""
-        was = self.heap.full.get(el.get("uid"))
+        was = self.old.heap.full.get(el.get("uid"))
         ds = self.inner[s.get("uid")]
         same = old is not None and was is not None and was.get("class") == s.get("class")
         if same:
@@ -698,7 +567,7 @@ class Keep:
             self.showing(s, was, ds)
             origin = old[:2]
         else:
-            places = [p for d in ds for _, e in d.placed if (p := self.old_place(e.get("uid")))]
+            places = [p for d in ds for _, e in d.placed if (p := self.old.place(e.get("uid")))]
             h, w = lvheap.size_of(s)
             origin = (min(p[0] for p in places) - 30, min(p[1] for p in places) - 30) if places else None
             if places:                                        # put around old code: it stays where it was
@@ -728,8 +597,8 @@ class Keep:
         code stuck out of it already and nothing reaches further. One that grows gets the margin it was drawn with,
         12 px at most."""
         ds = list(s.find("diagramList"))
-        reach = max((rect(self.heap.full[u])[k] for u, (d, _) in self.heap.home.items() if d in ds
-                     and self.heap.full[u].find("bounds") is not None and self.heap.full[u].get("class") != "sRN"), default=0)
+        reach = max((rect(self.old.heap.full[u])[k] for u, (d, _) in self.old.heap.home.items() if d in ds
+                     and self.old.heap.full[u].find("bounds") is not None and self.old.heap.full[u].get("class") != "sRN"), default=0)
         size = lvheap.size_of(s)[k - 2]
         margin = min(EDGE, max(size - reach, 0))
         limit = max(reach, size - margin)
@@ -744,21 +613,21 @@ class Keep:
             ours.text = str(int(ours.text) & ~AUTO_GROW | int(theirs.text) & AUTO_GROW)
         if was.find("contRect") is not None and s.find("contRect") is not None:
             put(s, rect(was, "contRect"), "contRect")
-        old = self.heap.fixed(was)
+        old = self.old.heap.fixed(was)
         for k, d in self.now.fixed(s).items():
             if k in old:
                 put(d, rect(old[k], "termBounds"), "termBounds")
                 self.done.add(d.get("uid"))
         fed = lambda e: (e.get("uid_parent"), e.get("inputs"))
-        there = {fed(e): u for u, e in self.text.items() if e.tag == "Tunnel" and e.get("inputs")}
-        gone = {(e.get("uid_parent"), e.get("_id")): u for u, e in self.text.items() if e.tag == "Tunnel" and u not in self.c._by_uid}
+        there = {fed(e): u for u, e in self.old.text.items() if e.tag == "Tunnel" and e.get("inputs")}
+        gone = {(e.get("uid_parent"), e.get("_id")): u for u, e in self.old.text.items() if e.tag == "Tunnel" and u not in self.c._by_uid}
         for uid, e in self.c._by_uid.items():
             if e.tag not in ("Tunnel", "Left", "ShiftReg"):
                 continue
             # a tunnel's uid changes when it is rebuilt: an old text's tunnel is known by what feeds it, then by its _id
-            uid = uid if uid in self.text else there.get(fed(e)) or gone.get((e.get("uid_parent"), e.get("_id")))
-            o = self.heap.dco(uid) if uid else None
-            o = o if o is not None else self.heap.full.get(uid)
+            uid = uid if uid in self.old.text else there.get(fed(e)) or gone.get((e.get("uid_parent"), e.get("_id")))
+            o = self.old.heap.dco(uid) if uid else None
+            o = o if o is not None else self.old.heap.full.get(uid)
             key = next((k for k in self.tunnel_keys(e) if k in self.c.ends), None)
             d = self.now.dco(self.c.ends[key][0]) if key else None
             if d is None or o is None or o.find("termBounds") is None or d.get("uid") in self.done or d not in self.dcos(s):
@@ -766,7 +635,7 @@ class Keep:
             put(d, rect(o, "termBounds"), "termBounds")
             self.done.add(d.get("uid"))
         for pair in self.pairs.get(s.get("uid"), ()):
-            there = [self.heap.full.get(n.get("uid")) for n in pair]
+            there = [self.old.heap.full.get(n.get("uid")) for n in pair]
             if all(o is not None and o.get("class") == n.get("class") for o, n in zip(there, pair)):
                 for o, n in zip(there, pair):
                     self.same_size(n)
@@ -831,9 +700,9 @@ class Keep:
     def caption(self, obj, el):
         """The label of a node, structure or terminal: its place, shown or hidden, its colours."""
         u = el.get("uid")
-        was = self.heap.full.get(self.terminal.get(u, u))
+        was = self.old.heap.full.get(self.old.terminal.get(u, u))
         lab = was.find("label") if was is not None else None
-        if lab is None or lab.find("bounds") is None or self.text[u].get("_name") != el.get("_name"):
+        if lab is None or lab.find("bounds") is None or self.old.text[u].get("_name") != el.get("_name"):
             return
         new, now = self.own(self.c, (lab, [])), obj.find("label")
         q, (h0, w0), (h, w) = rect(lab), lvheap.size_of(was), lvheap.size_of(obj)
@@ -881,7 +750,7 @@ class Keep:
         for s, d in owners:
             lab = self.label(d)
             if lab is not None:
-                was = self.heap.full.get(s.get("uid"))
+                was = self.old.heap.full.get(s.get("uid"))
                 for o in was.iter("SL__arrayElement") if was is not None else ():
                     if o.get("class") == "label" and o.findtext("partID") == "8024" and o.findtext("textRec/text") == lab.findtext("textRec/text"):
                         self.same_text(lab, o)
@@ -907,10 +776,10 @@ class Keep:
 
     def panel(self):
         import aixml2vi
-        old = {e.get("uid"): rect(e)[:2] for e in self.fp.iter("ddo") if e.get("uid") and e.find("bounds") is not None}
-        old |= {u: (old[u][0] + y, old[u][1] + x) for u, (y, x) in self.shift.items()}
+        old = {e.get("uid"): rect(e)[:2] for e in self.old.fp.iter("ddo") if e.get("uid") and e.find("bounds") is not None}
+        old |= {u: (old[u][0] + y, old[u][1] + x) for u, (y, x) in self.old.shift.items()}
         self.spots = old
-        paged = {u: t for t, pages in self.pages.items() for page in pages for u in page if u}
+        paged = {u: t for t, pages in self.old.pages.items() for page in pages for u in page if u}
         for u, tab in paged.items():                          # a tab control that is gone: its controls are like new ones
             if tab not in self.c._by_uid:
                 old.pop(u, None)
@@ -936,7 +805,7 @@ class Keep:
                 busy.append((*rect(ddo), shown(p)))
         if not busy:
             return
-        for _, d in self.decorations:                         # a text or a picture, not a frame around controls
+        for _, d in self.old.decorations:                         # a text or a picture, not a frame around controls
             if d is not None and not any(hits(rect(d), b) for b in busy):
                 busy.append((*rect(d), None))
         for ddo, out in reversed(new):                        # under the other controls, or the other indicators
@@ -946,7 +815,7 @@ class Keep:
             place(ddo, top, left)
             busy.append((top, left, top + h, left + w, out))
         for tag in ("pBounds", "dBounds", "origin"):
-            a, b = self.fp.find(tag), self.c.fp.find(tag)
+            a, b = self.old.fp.find(tag), self.c.fp.find(tag)
             if a is not None and b is not None:
                 b.text = a.text
 
@@ -958,11 +827,11 @@ class Keep:
             u = p.get("uid")
             if u in self.taken and p.get("_donor_bounds") and self.spots.get(u) == rect(p)[:2]:
                 del p.attrib["_donor_bounds"]
-                aixml2vi.shift_scale_ends(p, *(-k for k in self.shift.get(u, (0, 0))))
-        ours, theirs = (fp.find("root/paneHierarchy") for fp in (self.c.fp, self.fp))
+                aixml2vi.shift_scale_ends(p, *(-k for k in self.old.shift.get(u, (0, 0))))
+        ours, theirs = (fp.find("root/paneHierarchy") for fp in (self.c.fp, self.old.fp))
         z = ours.find("zPlaneList")
         flat = {p.find("ddo").get("uid"): p for p in z if p.find("ddo") is not None}
-        for tab, pages in self.pages.items():                 # the controls go back on their pages
+        for tab, pages in self.old.pages.items():                 # the controls go back on their pages
             for page, was in zip(flat[tab].iterfind("ddo/pageList/*/zPlaneList") if tab in flat else (), pages):
                 rest = iter(list(page))
                 page[:] = [p for u in was if (p := flat.get(u) if u else next(rest)) is not None]
@@ -970,9 +839,9 @@ class Keep:
                 for p in page:
                     if p in list(z):
                         z.remove(p)
-        rank = {u: n for n, (u, _) in enumerate(self.decorations) if u}
+        rank = {u: n for n, (u, _) in enumerate(self.old.decorations) if u}
         own = [(rank.get(p.find("ddo").get("uid") if p.find("ddo") is not None else None, -1), p) for p in z]
-        for n, (_, d) in enumerate(self.decorations):
+        for n, (_, d) in enumerate(self.old.decorations):
             if d is not None:
                 own.append((n, self.own(self.c, (d, []))))
         z[:] = [p for _, p in sorted(own, key=lambda x: x[0])]
@@ -990,29 +859,29 @@ class Keep:
         """The composer calls the instance of a polymorphic VI. Make that a call of the polymorphic VI again, with its
         selector, where the text has the same instance. A property node keeps its options (short or long names, ignore
         errors), Bundle By Name its long or short names. To be called before the composer writes the links."""
-        back, links = set(), self.main.find("LIbd/Section/BDHP")
+        back, links = set(), self.old.main.find("LIbd/Section/BDHP")
         there = {int(o.text, 0): p for p in (links.iter("PUPV") if links is not None else ()) for o in p.iter("Offset")}
-        for u, was in self.heap.full.items():
+        for u, was in self.old.heap.full.items():
             n, el, link = self.now.full.get(u), self.c._by_uid.get(u), there.get(int(u))
             if n is not None and el is not None and n.get("class") == was.get("class") and n.get("class") in ("propNode", "invokeNode") \
-                    and all(el.get(k) == self.text[u].get(k) for k in ("_name", "fields", "link", "type")):
+                    and all(el.get(k) == self.old.text[u].get(k) for k in ("_name", "fields", "link", "type")):
                 n.find("objFlags").text = was.findtext("objFlags")
             f = n.find("objFlags") if n is not None and n.get("class") == was.get("class") == "nMux" else None
             if f is not None:                                   # Bundle By Name: 0x40000 shows the path of a name
                 f.text = str(int(f.text) & ~0x40000 | int(was.findtext("objFlags") or 0) & 0x40000)
-            if u not in self.calls or n is None or n.get("class") != "iUse" or link is None or link.get("LinkSaveFlag") != "0" \
-                    or self.target(link) not in self.polys or any(el.get(k) != self.text[u].get(k) for k in ("target", "instance")):
+            if u not in self.old.calls or n is None or n.get("class") != "iUse" or link is None or link.get("LinkSaveFlag") != "0" \
+                    or target(link) not in self.old.polys or any(el.get(k) != self.old.text[u].get(k) for k in ("target", "instance")):
                 continue
             n.set("class", "polyIUse")
             n.find("objFlags").text = was.findtext("objFlags")
             for d in n.iterfind("termList/*/dco"):
                 d.set("class", "polyIUseDCO")
-            n.find("connectorTM").text = "TypeID(%d)" % self.c.heap_tid(self.calls[u])
+            n.find("connectorTM").text = "TypeID(%d)" % self.c.heap_tid(self.old.calls[u])
             if was.find("preferredInstIndex") is not None:
                 n.append(copy.deepcopy(was.find("preferredInstIndex")))
-            if u in self.selectors:
-                n.append(self.own(self.c, self.selectors[u]))
-                lvheap.set_typeids(n[-1], [self.c.heap_tid(t) for t in self.selectors[u][1]])
+            if u in self.old.selectors:
+                n.append(self.own(self.c, self.old.selectors[u]))
+                lvheap.set_typeids(n[-1], [self.c.heap_tid(t) for t in self.old.selectors[u][1]])
             back.add(int(u))
         for p in {id(there[u]): there[u] for u in back}.values():
             p = copy.deepcopy(p)
@@ -1020,7 +889,7 @@ class Keep:
                 if int(o.text, 0) not in back:
                     p.find("LinkOffsetList").remove(o)
             self.c.main.find("LIbd/Section/BDHP").append(p)
-            vi, td = self.polys[self.target(p)]
+            vi, td = self.old.polys[target(p)]
             vi = copy.deepcopy(vi)
             vi.find("TypeDesc").set("TypeID", str(self.c.types.use(self.c.types.register(td))))
             self.c.main.find("LIvi/Section/LVIN").append(vi)
@@ -1033,32 +902,27 @@ class Keep:
             fresh.setdefault(id(was), (was, []))[1].append(e)
         panel = {id(e) for e in self.c.fp.iter()}
         for was, objects in fresh.values():
-            name, info = self.target(was), self.c.main.find("LIvi/Section/LVIN")
+            name, info = target(was), self.c.main.find("LIvi/Section/LVIN")
             to = self.c.main.find("LIfp/Section/FPHP" if id(objects[0]) in panel else "LIbd/Section/BDHP")
-            new = next((p for p in to.iterfind("TDCC") if self.target(p) == name), None)
+            new = next((p for p in to.iterfind("TDCC") if target(p) == name), None)
             if new is None:
                 new = copy.deepcopy(was)
                 new.find("LinkOffsetList")[:] = []
                 to.append(new)
             for e in objects:
                 ET.SubElement(new.find("LinkOffsetList"), "Offset").text = "0x%04X" % int(e.get("uid"))
-            if name in self.ctls and not any(self.target(p) == name for p in info.iterfind("VICC")):
-                rec, tree = self.ctls[name]
+            if name in self.old.ctls and not any(target(p) == name for p in info.iterfind("VICC")):
+                rec, tree = self.old.ctls[name]
                 rec = copy.deepcopy(rec)
                 rec.find("TypeDesc").set("TypeID", str(self.c.types.use(self.c.types.register(tree))))
                 info.append(rec)
 
-    @staticmethod
-    def target(link):
-        """The VI that a link record names."""
-        return tuple(s.text for s in link.iterfind("LinkSaveQualName/String"))
-
     def scroll(self):
         """How far the old panel is scrolled, where its pane starts in the window, its scroll bars, and where the window
         opens at run time."""
-        ours, theirs = (fp.find("root/paneHierarchy") for fp in (self.c.fp, self.fp))
-        if theirs is not None and theirs.get("class") == ours.get("class") and self.fp.find("pBounds") is not None:
-            t, l = rect(self.fp, "pBounds")[:2]
+        ours, theirs = (fp.find("root/paneHierarchy") for fp in (self.c.fp, self.old.fp))
+        if theirs is not None and theirs.get("class") == ours.get("class") and self.old.fp.find("pBounds") is not None:
+            t, l = rect(self.old.fp, "pBounds")[:2]
             for e, tag in ((self.c.fp, "pBounds"), (ours, "bounds")):
                 a = rect(e, tag)
                 put(e, (t, l, t + a[2] - a[0], l + a[3] - a[1]), tag)
@@ -1075,7 +939,7 @@ class Keep:
                 if p.findtext("partID") in ("28", "38", "39", "44") and (o := was.get(p.findtext("partID"))) is not None:
                     p.find("objFlags").text = o.findtext("objFlags")
                     put(p, [v and v + more for v, more in zip(rect(o), (h, w, h, w))])
-        for e in self.fp:                                                   # where the window opens when the VI runs
+        for e in self.old.fp:                                                   # where the window opens when the VI runs
             if e.tag.startswith("pRuntime") and self.c.fp.find(e.tag) is None:
                 self.c.fp.append(copy.deepcopy(e))
 
@@ -1089,8 +953,8 @@ class Keep:
     def settings(self, out_dir, base, main):
         """The old VI's icon, the layers of the icon editor, its window title and its properties."""
         for tag in ("ICON", "icl4", "icl8"):
-            old, new = self.main.find(tag + "/Section"), main.find(tag)
-            if old not in self.files:
+            old, new = self.old.main.find(tag + "/Section"), main.find(tag)
+            if old not in self.old.files:
                 if new is not None:
                     main.remove(new)
                 continue
@@ -1099,16 +963,16 @@ class Keep:
                 main.insert(list(main).index(main.find("ICON")) + 1, new)
             name = f"{base}_{tag}.png"
             new[:] = [ET.Element("Section", {"Index": "0", "Format": "png", "File": name})]
-            (Path(out_dir) / name).write_bytes(self.files[old])
-        if (title := self.main.find("TITL")) is not None and main.find("TITL") is None:
+            (Path(out_dir) / name).write_bytes(self.old.files[old])
+        if (title := self.old.main.find("TITL")) is not None and main.find("TITL") is None:
             main.insert(list(main).index(main.find("ICON")), copy.deepcopy(title))
-        old, new = self.main.find("VITS/Section"), main.find("VITS/Section")
-        if old in self.files and new is not None and new.get("File"):
+        old, new = self.old.main.find("VITS/Section"), main.find("VITS/Section")
+        if old in self.old.files and new is not None and new.get("File"):
             f = Path(out_dir) / new.get("File")
-            tags = self.tags(self.files[old]) | self.tags(f.read_bytes())
+            tags = self.tags(self.old.files[old]) | self.tags(f.read_bytes())
             f.write_bytes(struct.pack(">I", len(tags)) + b"".join(struct.pack(">I", len(x)) + x for t in tags.items() for x in t))
         for tag, names in self.PROPERTIES.items():
-            old, new = (m.find("LVSR/Section/" + tag) for m in (self.main, main))
+            old, new = (m.find("LVSR/Section/" + tag) for m in (self.old.main, main))
             if old is not None and new is not None:
                 new.attrib.update({k: v for k, v in old.attrib.items() if not names or k in names})
 
@@ -1135,15 +999,15 @@ class Keep:
         label = {t: k[0] for k, (t, _) in self.c.ends.items()}
         hot = lambda heap, t: self.c.hotpoints.of(*g) if (g := heap.geo.rect(t)) else None
         old = {}
-        for s in self.heap.bd.iter("SL__arrayElement"):
+        for s in self.old.heap.bd.iter("SL__arrayElement"):
             if s.get("class") == "signal" and s.find("termList") is not None:
                 ts = [t.get("uid") for t in s.find("termList")]
-                who = [self.owner.get(t) for t in ts]
-                at = [hot(self.heap, t) for t in ts]
+                who = [self.old.owner.get(t) for t in ts]
+                at = [hot(self.old.heap, t) for t in ts]
                 if None not in who and None not in at and len(ts) > 1:
-                    home = self.heap.home.get(s.get("uid"))
+                    home = self.old.heap.home.get(s.get("uid"))
                     gaps = self.gaps.get(home[0].get("uid"), ()) if home and home[0] is not None else ()
-                    inner = [i for i, t in enumerate(ts) if self.heap.geo.rect(t)[3].startswith("inner:")]
+                    inner = [i for i, t in enumerate(ts) if self.old.heap.geo.rect(t)[3].startswith("inner:")]
                     ways = []                                 # (the ends, the table) it may have now
                     for held in ((), inner) if gaps and inner else ((),):
                         there, table = at, s.findtext("compressedWireTable")
