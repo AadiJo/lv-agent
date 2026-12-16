@@ -46,6 +46,9 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
     main XML with the files in memory. `lvheap.Bundle` reads from that, and inside `lvheap.in_memory()` nothing is written to
     the folder before somebody needs it. `native/build.ps1` builds the DLL with gcc and writes `viread_tables.h` from
     pylabview's own enums, so run it again after a change of pylabview's read side.
+29. `lvpack.py` and `native/heapenc.dll` are new. They write the same file as `pylabview -c`, straight from the trees, and leave
+    a VI with anything that they do not know to pylabview. `lvheap.rebuild` and `aixml2vi.build` ask them first.
+    `native/build.ps1` builds this DLL too. `python.exe lvpack.py --tables` writes `lvpack_tables.py` from pylabview's enums.
 
 The changes to pylabview, 18, 20 and 26, are entries in `tools/pylabview/patches/patches.json`, which `provision.ps1` applies when it
 builds the runtime again. `bench/patches.py` checks that the runtime here has those patches and nothing else.

@@ -29,6 +29,15 @@ is marked `lv-agent patch`.
 | `pyexpat.pyd`: Expat; `_decimal.pyd`: libmpdec; `python314.dll`: zlib and others | MIT; BSD-2-Clause; zlib | [python-3.14.5-incorporated.rst](licenses/python-3.14.5-incorporated.rst) |
 | `vcruntime140.dll` and the Microsoft code linked into the binaries | Microsoft Distributable Code terms | [python-3.14.5.txt](licenses/python-3.14.5.txt) |
 
+## Inside `viread.dll` and `heapenc.dll`
+
+Both are in `vendor/labview-mcp/scripts/aixml-pylabview/native`, next to their source. gcc links these into them:
+
+| software | licence | text |
+|---|---|---|
+| zlib 1.3.1, only in `viread.dll` | zlib | [zlib-1.3.1.txt](licenses/zlib-1.3.1.txt) |
+| the MinGW-w64 runtime | several permissive licences | [mingw-w64-runtime.txt](licenses/mingw-w64-runtime.txt) |
+
 ## From NI
 
 The only NI software in this repository is the 12 files of ni/wpilib-labview in the table above. `setup.ps1` downloads LabVIEW,

@@ -1,11 +1,8 @@
 /* Heap XML tree -> heap bytes, for lvpack.py. It writes what pylabview's LVheap.HeapNode writes.
  *
- * Build, from this folder (MSYS2 ucrt64; the gcc links the bundled python314.dll directly):
- *   gcc -O2 -shared -static-libgcc -s -o heapenc.dll heapenc.c ../../../tools/pylabview/runtime/python314.dll
- *
- * The bundled Python has no headers, so the few C API functions are declared here. They are all in
- * the stable ABI. Objects are only touched through them. lvpack.py calls encode() through
- * ctypes.PyDLL, which keeps the GIL.
+ * build.ps1 builds it, linked to the bundled python314.dll. The bundled Python has no headers, so the
+ * few C API functions are declared here. They are all in the stable ABI. Objects are only touched
+ * through them. lvpack.py calls encode() through ctypes.PyDLL, which keeps the GIL.
  *
  * What the code does not know raises ValueError, and lvpack.py gives the VI to pylabview. */
 #include <stdarg.h>
