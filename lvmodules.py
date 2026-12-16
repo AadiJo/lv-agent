@@ -14,7 +14,7 @@ from types import ModuleType
 # These run at their first use and not where they are imported, most commands do without most of them. Not for a module
 # that does something to others when it is loaded.
 LATE = frozenset(("ast", "hashlib", "html", "inspect", "json", "lvdiagram", "lvheap", "lvlayout", "lvskip", "lvwire", "pickle", "shutil",
-                  "subprocess", "tempfile", "traceback", "viread", "winerror", "wire_route", "xml.etree.ElementTree"))
+                  "subprocess", "tempfile", "traceback", "viread", "win32com.client.gencache", "winerror", "wire_route", "xml.etree.ElementTree"))
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 type Entry = tuple[str, int, int, bytes | None, bool]   # source, size, write time, code (None: a dll), is it a package

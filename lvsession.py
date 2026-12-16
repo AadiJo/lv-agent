@@ -229,7 +229,8 @@ def _connect():
     for left in range(20, -1, -1):  # refused while an earlier LabVIEW is still quitting
         try:
             # what win32com.client.DispatchEx does, without its store of classes made for other programs
-            app = Dispatch(pythoncom.CoCreateInstanceEx("LabVIEW.Application", None, pythoncom.CLSCTX_SERVER, None, (pythoncom.IID_IDispatch,))[0])
+            app = Dispatch(pythoncom.CoCreateInstanceEx("LabVIEW.Application", None, pythoncom.CLSCTX_SERVER, None,  # pyright: ignore
+                                                        (pythoncom.IID_IDispatch,))[0])  # pyright: ignore  its types are wrong
             app._FlagAsMethod("GetVIReference")
             return app
         except pythoncom.com_error:
