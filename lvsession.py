@@ -111,36 +111,146 @@ def _kill(pids):
         subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
 
 
+STARTED = CACHE / "started"  # the processes of the LabVIEW that lv started, as of the last command that used it
+HOLDER = CACHE / "holder"  # locked while hold() holds that LabVIEW
+KEPT = 600  # seconds that it stays open after the last command
+
+
+def _started():
+    """The LabVIEW that lv started, if it still runs."""
+    return set(map(int, STARTED.read_text().split())) & _labview_pids() if STARTED.exists() else set()
+
+
+def _lock(file) -> bool:
+    """Lock a file for as long as it is open. False when another process has it."""
+    import msvcrt
+    try:
+        file.seek(0)
+        msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        return True
+    except OSError:
+        return False
+
+
+def _unlock(file) -> None:
+    import msvcrt
+    file.seek(0)
+    msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def _held() -> bool:
+    """Does a hold() hold the LabVIEW that lv started?"""
+    with HOLDER.open("a+") as f:
+        return not _lock(f)
+
+
+def _quitting(ours) -> None:
+    """Wait until a LabVIEW that nobody holds any more is gone, and end it when a dialog stops it. One with a window is
+    the user's by now."""
+    for _ in range(50):  # it takes about a second
+        titles = _windows(ours)
+        # "": the dialog of a VI that was stopped. The other: LabVIEW converted VIs that were only loaded as callees.
+        if titles and set(titles) <= {"", "Save changes? (Exit)"}:
+            _kill(ours)
+        if titles or not ours & _labview_pids():
+            break
+        time.sleep(0.1)
+
+
+def _start_holder() -> None:
+    """Run hold() in a process of its own. It outlives the command and whoever called it, and has no console."""
+    code = f"import sys; sys.path.insert(0, {str(HERE)!r}); import lvsession; lvsession.hold()"
+    flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    for more in (subprocess.CREATE_BREAKAWAY_FROM_JOB, 0):  # not every job lets a process go
+        with contextlib.suppress(OSError):
+            subprocess.Popen([sys.executable, "-c", code], creationflags=flags | more, cwd=CACHE,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+
+
+def hold() -> None:
+    """Keep the LabVIEW that lv started open, by a reference to it, until no command has used it for KEPT seconds.
+    Commands do not go through here: each talks to LabVIEW itself. When the user has opened a window in it by then, it
+    stays open and is theirs."""
+    with HOLDER.open("a+") as held, (CACHE / "lock").open("a+") as turn:
+        app = _connect()
+        for left in range(10, -1, -1):  # _held() has it for a moment
+            if _lock(held):
+                break
+            if not left:  # another hold() was faster
+                return
+            time.sleep(0.05)
+        while ours := _started():
+            if time.time() - STARTED.stat().st_mtime > KEPT and _lock(turn):
+                if time.time() - STARTED.stat().st_mtime > KEPT:  # no command came in between
+                    del app
+                    _disconnect()
+                    _quitting(ours)
+                    STARTED.unlink(missing_ok=True)
+                    return
+                _unlock(turn)
+            time.sleep(0.5)
+
+
+def quit_kept() -> bool:
+    """Let the LabVIEW that lv keeps open quit now. False when there is none."""
+    if not (ours := _started()) or not _held():
+        return False
+    os.utime(STARTED, (0, 0))  # its time is up
+    for _ in range(100):
+        if not _held():
+            break
+        time.sleep(0.1)
+    return not ours & _labview_pids()
+
+
+def _connect():
+    """LabVIEW over ActiveX: the one that is open, else Windows starts one."""
+    base = HERE / "vendor" / "pywin32"
+    sys.path[:0] = [str(base / "win32"), str(base / "win32" / "lib"), str(base)]
+    os.add_dll_directory(str(base / "pywin32_system32"))
+    import pythoncom
+    import win32com.client
+    pythoncom.CoInitialize()
+    for left in range(20, -1, -1):  # refused while an earlier LabVIEW is still quitting
+        try:
+            app = win32com.client.DispatchEx("LabVIEW.Application")
+            app._FlagAsMethod("GetVIReference")
+            return app
+        except pythoncom.com_error:
+            if not left:
+                raise
+            time.sleep(0.5)
+
+
+def _disconnect():
+    """After the last reference of this thread is gone."""
+    import pythoncom  # loaded by _connect()
+    pythoncom.CoUninitialize()
+
+
 class Session:
     """One LabVIEW over ActiveX, on its own thread so that a hang has a deadline. It starts in the background as
-    soon as the object exists, quits when the block ends, and never kills a LabVIEW it did not start. Commands that
-    run at the same time take turns."""
+    soon as the object exists. When the block ends it stays open for the next command, without a window: see hold().
+    A LabVIEW that lv did not start is never killed. Commands that run at the same time take turns."""
 
     def __enter__(self) -> "Session":
-        import msvcrt
         CACHE.mkdir(parents=True, exist_ok=True)
         self.lock = (CACHE / "lock").open("a+")
         for left in range(1200, -1, -1):
-            try:
-                self.lock.seek(0)
-                msvcrt.locking(self.lock.fileno(), msvcrt.LK_NBLCK, 1)
+            if _lock(self.lock):
                 break
-            except OSError:
-                if not left:
-                    raise Fail("another lv command has been using LabVIEW for 5 minutes") from None
-                time.sleep(0.25)
-        # one that an earlier command started is on its way out: wait for it, it is not the user's
-        mine = CACHE / "started"
-        last = set(map(int, mine.read_text().split())) if mine.exists() else set()
-        for _ in range(40):
-            if not last & _labview_pids():
-                break
+            if not left:
+                raise Fail("another lv command has been using LabVIEW for 5 minutes")
             time.sleep(0.25)
-        else:
-            if not any(_windows(last)):  # no VI window on it, so nobody took it over
-                _kill(last & _labview_pids())
-        mine.unlink(missing_ok=True)
+        kept = _started()
+        if kept and not _held():  # nobody holds it, so it is on its way out: wait for that
+            _quitting(kept)
+            if not _windows(kept):
+                _kill(kept & _labview_pids())
+            kept = set()
         self.before = _labview_pids()
+        self.users = self.before if _windows(kept) else self.before - kept  # one with a window is the user's by now
         self.jobs = queue.Queue()
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
@@ -149,28 +259,16 @@ class Session:
     def _loop(self):
         app = err = None
         up = threading.Event()
-        threading.Thread(target=_off_taskbar, args=(self.before, up), daemon=True).start()
+        if not self.before:
+            threading.Thread(target=_off_taskbar, args=(self.before, up), daemon=True).start()
         try:
-            base = HERE / "vendor" / "pywin32"
-            sys.path[:0] = [str(base / "win32"), str(base / "win32" / "lib"), str(base)]
-            os.add_dll_directory(str(base / "pywin32_system32"))
-            import pythoncom
-            import win32com.client
-            pythoncom.CoInitialize()
-            left = 20
-            while True:  # refused while an earlier LabVIEW is still quitting
-                try:
-                    app = win32com.client.DispatchEx("LabVIEW.Application")
-                    break
-                except pythoncom.com_error:
-                    if not left:
-                        raise
-                    left -= 1
-                    time.sleep(0.5)
-            app._FlagAsMethod("GetVIReference")
+            app = _connect()
         except Exception as e:  # reported by the first job
             err = e
         up.set()
+        if app and (ours := self._ours()) and not self.before:
+            STARTED.write_text(" ".join(map(str, ours)))
+            _start_holder()
         while (job := self.jobs.get()) is not None:
             fn, box, done = job
             try:
@@ -181,15 +279,18 @@ class Session:
                 box.append(e)
             done.set()
         if app:
-            import pythoncom  # loaded above, when COM started on this thread
             del app
-            pythoncom.CoUninitialize()
+            _disconnect()
+
+    def _ours(self):
+        """The LabVIEW that lv started, now or for an earlier command."""
+        return _labview_pids() - self.users
 
     def _call(self, fn, timeout: float = 90):
         box, done = [], threading.Event()
         self.jobs.put((fn, box, done))
         if not done.wait(timeout):
-            ours = _labview_pids() - self.before
+            ours = self._ours()
             _kill(ours)
             raise Fail(f"LabVIEW gave no answer in {timeout} s" + (", stopped it. " if ours else ". It is the user's own, left running. ")
                        + "It is usually behind a dialog: open LabVIEW by hand once and look (licence wizard, missing VI search).")
@@ -198,18 +299,16 @@ class Session:
         return box[0]
 
     def __exit__(self, *_):
-        ours = _labview_pids() - self.before
-        (CACHE / "started").write_text(" ".join(map(str, ours)))
-        self.jobs.put(None)
-        self.thread.join(20)
-        for _ in range(50):  # it is gone in about half a second, unless a dialog holds it
-            titles = _windows(ours)
-            # "": the dialog of a VI that was stopped. The other: LabVIEW converted VIs that were only loaded as callees.
-            if {"", "Save changes? (Exit)"} & set(titles):
-                _kill(ours)
-            if titles or not ours & _labview_pids():
+        ours = self._ours()
+        for _ in range(50 if ours else 0):  # the holder starts while the command works, so this is short
+            if _held():
+                STARTED.touch()
                 break
             time.sleep(0.1)
+        self.jobs.put(None)
+        self.thread.join(20)
+        if ours and (not _held() or set(_windows(ours)) == {""}):  # the dialog of a VI that was stopped blocks the next command
+            _quitting(ours)
         self.lock.close()
 
     def release(self) -> None:

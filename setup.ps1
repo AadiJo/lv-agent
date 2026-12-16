@@ -216,6 +216,7 @@ if ($steps -contains 'labview' -and -not $AcceptNILicense) {
   Write-Host "`nNothing changed. Installing LabVIEW accepts NI's licence agreements. Ask the user, then add -AcceptNILicense."
   exit 1
 }
+if (Get-Process LabVIEW -ErrorAction SilentlyContinue) { & "$PSScriptRoot\lv.cmd" quit | Out-Null }  # the one lv keeps open has no window to close
 if (($steps | Where-Object { $_ -ne 'skill' }) -and (Get-Process LabVIEW -ErrorAction SilentlyContinue)) {
   Write-Host "`nNothing changed. LabVIEW is open: ask the user to save and close it, then run this again."
   exit 1

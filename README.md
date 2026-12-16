@@ -1,7 +1,8 @@
 # lv
 
 A command line for LabVIEW, made for coding agents. It reads, writes, checks, runs, probes, lays out, pictures, compares and
-merges `.vi` files. No server runs: each command starts LabVIEW hidden when it needs it and quits it again.
+merges `.vi` files. No server runs: the first command that needs LabVIEW starts it without a window, and it quits 10 minutes
+after the last one.
 
 ![The diagram of one example, written by lv and drawn by LabVIEW](docs/example.png)
 

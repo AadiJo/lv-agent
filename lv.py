@@ -1,4 +1,4 @@
-"""lv: read, write, check and run LabVIEW VIs from a shell. Nothing stays running.
+"""lv: read, write, check and run LabVIEW VIs from a shell.
 
   lv read  X.vi|X.ctl... [--outline] [--under UID] [-o FILE]
                                                          VI -> compact AIXML; a .ctl -> its type
@@ -28,6 +28,7 @@
                                                          "route WIRE [X | X,Y ...]"  automatic, or through these points
                                                          "clean"             LabVIEW's Clean Up Diagram
   lv refresh X.vi|DIR... [--discard] | --cache           make the LabVIEW the user has open reload files from disk
+  lv quit                                                close the LabVIEW that lv keeps open in the background
   lv find  TEXT...                                       terminals of a node, path and pane of a subVI
   lv grep  PATTERN [DIR|FILE...] [--files]               the lines of every VI and .ctl of the project that match
   lv diff  A.vi B.vi | [REV:]X.vi                        what changed, one line each; REV is a git commit or branch,
@@ -35,8 +36,8 @@
   lv merge BASE.vi OURS.vi THEIRS.vi [-o M.vi] | X.vi    three-way merge into OURS, checked by LabVIEW; conflicts are
                                                          listed, not guessed. X.vi alone: the one git has in conflict
 
-read, find, grep and diff never need LabVIEW. The others start it and quit it again; a LabVIEW the user already has
-open is used as it is and is left open, and its windows stay where they are.
+read, find, grep and diff never need LabVIEW. The others start it without a window, and it quits 10 minutes after the
+last command. A LabVIEW the user already has open is used as it is and is left open, and its windows stay where they are.
 """
 import contextlib
 import html
@@ -274,6 +275,10 @@ def cmd_refresh(paths, opt):
     return bad
 
 
+def cmd_quit(args, opt):
+    print("LabVIEW has quit" if lvsession.quit_kept() else "lv keeps no LabVIEW open")
+
+
 def cmd_find(words, opt):
     ref = (lvfile.VENDOR / "docs" / "aixml-reference.md").read_text(encoding="utf8")
     table = ref.partition("<!-- BEGIN generated: node terminals")[2].partition("<!-- END")[0]
@@ -403,6 +408,7 @@ COMMANDS = {
     "see": Command(cmd_see, ("-o", "--under", "--mark", "--since"), ("--diagram", "--changed")),
     "layout": Command(cmd_layout, ("-o",)),
     "refresh": Command(cmd_refresh, (), ("--discard", "--cache"), 0),
+    "quit": Command(cmd_quit, least=0),
     "find": Command(cmd_find),
     "grep": Command(cmd_grep, (), ("--files",)),
     "diff": Command(cmd_diff),

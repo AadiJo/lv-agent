@@ -5,7 +5,7 @@ description: Read, search, write, check, run, probe, lay out, picture, compare a
 
 # LabVIEW from a shell
 
-`lv` (`lv.cmd` on Windows) lies next to this file. There is no server: each command starts LabVIEW when it needs it and quits it again. A LabVIEW the user has open is used as it is, left open, and shows your edits at once. Its windows keep their place, size and scroll position.
+`lv` (`lv.cmd` on Windows) lies next to this file. There is no server. The first command that needs LabVIEW starts it without a window, which takes about 10 s. It stays open for the next ones and quits 10 minutes after the last; `lv quit` closes it at once. A LabVIEW the user has open is used as it is, left open, and shows your edits at once. Its windows keep their place, size and scroll position.
 
 | command | does | LabVIEW |
 |---|---|---|

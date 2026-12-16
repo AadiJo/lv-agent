@@ -12,7 +12,7 @@ Options: --lv ROOT   the lv-agent folder to measure (default: the one this file 
          --first        cli: delete what lv keeps of VIs it has read (bundles, install.json) before each command
 
 Run it with vendor\labview-mcp\tools\pylabview\runtime\python.exe. DIR must be a scratch folder: `cli` writes VIs there and
-opens them in LabVIEW. With LabVIEW open, `cli` gives warm times, without one each command starts its own.
+opens them in LabVIEW. `cli` gives warm times while a LabVIEW is open, also the one that lv keeps: `lv quit` before a command gives its cold time.
 """
 import ctypes
 import hashlib
