@@ -2,12 +2,11 @@
 
 A wire is named as in the text: by its source, `uid` or `uid.output`. Points are absolute diagram pixels.
 """
-import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
-import lvheap
 import lvkeep
+from lvfile import opened
 
 N, S, W, E = (0, -1), (0, 1), (-1, 0), (1, 0)
 START = {N: 1, W: 2, S: 4, E: 8}
@@ -33,8 +32,8 @@ class Scene:
 
 def scene(vi):
     import vi2aixml
-    with tempfile.TemporaryDirectory() as tmp:
-        r = vi2aixml.Reader(lvheap.extract(str(vi), tmp), vi_path=str(vi))
+    with opened(vi) as f:
+        r = f.reader()
         s = Scene(r.read(), int(r.b.bd.find("root").get("uid")))
     owner = {u: o for u, o in r.term_owner.items() if o is not vi2aixml.IGNORED}
     fp = {t.get("uid") for t in r.b.bd.iter("SL__arrayElement") if t.get("class") == "fPTerm"}
@@ -150,15 +149,11 @@ def detour(before, after):
 
 def set_tables(vi, tables):
     """Write wire tables, by signal uid, into the VI."""
-    with tempfile.TemporaryDirectory() as tmp:
-        main = lvheap.extract(str(vi), tmp)
-        heap = main[:-4] + "_BDHb.xml"
-        tree = ET.parse(heap)
-        for s in tree.getroot().iter("SL__arrayElement"):
+    with opened(vi) as f:
+        for s in f.diagram.iter("SL__arrayElement"):
             if s.get("class") == "signal" and int(s.get("uid")) in tables:
                 s.find("compressedWireTable").text = tables[int(s.get("uid"))]
-        tree.write(heap, encoding="utf-8", xml_declaration=True)
-        lvheap.rebuild(main, str(vi))
+        f.save()
 
 
 @dataclass
@@ -176,7 +171,7 @@ def _name(e):
 
 def rooms(vi, s, at):
     """`s` and `at` are the scene and LabVIEW's geometry of the VI."""
-    heap = _heap(vi)
+    heap = lvkeep.Heap.of(vi)
     names = {e.get("uid"): e for e in s.root.iter() if e.get("uid")}
     up = {c: e for e in s.root.iter() for c in e}
     box = lambda x, y, w, h: (y, x, y + h, x + w)
@@ -196,7 +191,8 @@ def rooms(vi, s, at):
             continue                                          # a tunnel or a frame, part of its structure
         x, y, w, t = at[int(h.get("uid"))][:4]
         if u in s.terminal:                                   # LabVIEW counts the name in, whichever side it is on
-            t, w = lvheap.size_of(h)
+            top, left, bottom, right = lvkeep.rect(h)
+            t, w = bottom - top, right - left
         what = _name(e)
         things = room(h.get("uid")).things
         things.append((u, f"{what} #{u}", box(x, y, w, t)))
@@ -264,11 +260,6 @@ def _pieces(joints):
             yield min(y, y2) - OVER, min(x, x2) - OVER, max(y, y2) + OVER, max(x, x2) + OVER
 
 
-def _heap(vi):
-    with tempfile.TemporaryDirectory() as tmp:
-        return lvkeep.Heap(ET.parse(lvheap.extract(str(vi), tmp)[:-4] + "_BDHb.xml").getroot())
-
-
 def controls(s):
     """The elements on the front panel."""
     return [e for e in s.root.iter() if e.tag in ("Control", "Indicator") and (e.get("uid") or "").isdigit()]
@@ -318,7 +309,7 @@ def panel(s, at):
 def outside(vi, s):
     """The objects that are not, or not all, inside the box of the structure that holds them, so that the diagram cuts
     them off. `s` is the scene of the VI. Returns uid -> (the sentence, nothing of it can be seen)."""
-    heap, out = _heap(vi), {}
+    heap, out = lvkeep.Heap.of(vi), {}
     holder = {d.get("uid"): e for e in heap.full.values() if e.find("bounds") is not None for d in e.findall("diagramList/*")}
     names = {e.get("uid"): _name(e) for e in s.root.iter() if e.get("uid")}
     for u, name in names.items():
@@ -346,11 +337,9 @@ def show(vi, uids):
     root diagram draws, the rectangles of the comments that a printed picture leaves out but can leave room for,
     its wires, the uids of the asked comments that LabVIEW leaves out of a printed picture)."""
     s = scene(vi)
-    with tempfile.TemporaryDirectory() as tmp:
-        main = lvheap.extract(str(vi), tmp)
-        path = main[:-4] + "_BDHb.xml"
-        tree = ET.parse(path)
-        heap = lvkeep.Heap(tree.getroot())
+    with opened(vi) as f:
+        diagram = f.diagram
+        heap = lvkeep.Heap(diagram)
         up = {heap.full[c.get("uid")]: e for e in heap.full.values() for c in _under(e, heap.full)}
         found, hidden, front, unprinted = {}, [], {}, []
         for uid in uids:
@@ -380,10 +369,9 @@ def show(vi, uids):
         if any(o.findtext("dIdx") != k for o, k in front.items()):
             for o, k in front.items():
                 o.find("dIdx").text = k
-            tree.write(path, encoding="utf-8", xml_declaration=True)
-            lvheap.rebuild(main, str(vi))
-    wires = [int(w.get("uid")) for w in tree.getroot().findall("root/signalList/SL__arrayElement")]
-    return found, hidden, *_drawn(heap, tree.getroot().find("root")), wires, unprinted
+            f.save()
+    wires = [int(w.get("uid")) for w in diagram.findall("root/signalList/SL__arrayElement")]
+    return found, hidden, *_drawn(heap, diagram.find("root")), wires, unprinted
 
 
 def _box(r):

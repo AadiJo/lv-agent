@@ -16,11 +16,13 @@ Rectangles are (top, left, bottom, right), as in the file, relative to the diagr
 """
 import copy
 import json
+import os
 import struct
-import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import lvfile  # first: it sets the path to the engine
+from lvfile import Fail, opened
 import harvest_parts
 import lvheap
 import wire_route
@@ -75,6 +77,11 @@ class Heap:
         self.home = {}                                        # uid -> (its diagram, where that starts, in whole-diagram pixels)
         self._homes(bd, None, (0, 0), (0, 0))
 
+    @classmethod
+    def of(cls, vi):
+        with opened(vi) as f:
+            return cls(f.diagram)
+
     def _homes(self, e, diag, at, inner):
         """`at` is where diag starts, `inner` where a diagram inside e would. (An sRN has that too, but a case frame
         not on show keeps old numbers.)"""
@@ -107,14 +114,35 @@ class Heap:
         return out
 
 
+def compose(full_xml, vi, old, wishes=None, relayout=False):
+    """Build the VI like lvfile.compose, laid out like the VI `old`, with the new objects where `wishes` say (see Keep).
+    When the old layout cannot be kept, the whole diagram is laid out anew only with `relayout`: that moves everything
+    someone drew."""
+    try:
+        return lvfile.compose(full_xml, vi, Keep(old, wishes))
+    except Exception as e:
+        if "UNSUPPORTED" in str(e):
+            raise
+        if os.environ.get("LV_DEBUG"):
+            import traceback
+            traceback.print_exc()
+        why = e
+    made = lvfile.compose(full_xml, vi)                       # this fails when it is the text that is wrong
+    if relayout:
+        return made
+    vi.unlink()
+    raise Fail(f"cannot keep the layout of the old diagram ({type(why).__name__}: {str(why).strip()[:300]}), nothing written.\n"
+               "  lv write --relayout lays the whole diagram out anew: everything on it moves.")
+
+
 class Keep:
     def __init__(self, vi, wishes=None):
         """`wishes` says where new objects go: {uid: ("near", "below" or None, uid of the object to go by or None,
         "right", "down" or None: the way it pushes what is there)}."""
         self.wishes = wishes or {}
         import vi2aixml
-        with tempfile.TemporaryDirectory() as tmp:
-            r = vi2aixml.Reader(lvheap.extract(str(vi), tmp), vi_path=str(vi))
+        with opened(vi) as f:
+            r = f.reader()
             root = r.read()
             vi2aixml.set_typedef_ctls(root, r.b.main, str(vi))
             self.shift, self.pages = {}, {}
@@ -140,9 +168,8 @@ class Keep:
                               for n in calls if n.find("instanceSelector") is not None}
             self.polys = {self.target(p): (p, r.b.tree(r.b.flat_of_consolidated(int(p.find("TypeDesc").get("TypeID")))))
                           for p in r.b.main.iter("VIPV")}
-            at = Path(r.b.main_xml).parent
-            self.files = {s: (at / s.get("File")).read_bytes() for s in r.b.main.iter("Section") if s.get("File")
-                          and (at / s.get("File")).is_file()}
+            self.files = {s: (f.folder / s.get("File")).read_bytes() for s in r.b.main.iter("Section") if s.get("File")
+                          and (f.folder / s.get("File")).is_file()}
         self.main = r.b.main
         self.fp = r.b.fp
         self.taken = set()                                    # ids of the new VI's controls that are the old one's own

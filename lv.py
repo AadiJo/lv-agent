@@ -42,7 +42,6 @@ import contextlib
 import copy
 import hashlib
 import html
-import io
 import json
 import os
 import re
@@ -59,28 +58,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
-HERE = Path(__file__).resolve().parent
-VENDOR = HERE / "vendor" / "labview-mcp"
-ENGINE = VENDOR / "scripts" / "aixml-pylabview"
-CACHE = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "lv-agent"
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # the bundled python does not look beside the script
+import lvfile  # noqa: E402  before the others: it sets the path to the engine
+import lvkeep  # noqa: E402
+import lvtext  # noqa: E402
+from lvfile import CACHE, HERE, CannotRepack, Fail, opened  # noqa: E402
+
 LABVIEW = Path(r"C:\Program Files\National Instruments")
 ADDONS = Path(r"C:\Program Files\NI\LVAddons")
 BIG = 60_000  # characters; a read longer than this prints the outline instead
-
-sys.path[:0] = [str(HERE), str(ENGINE), str(VENDOR / "scripts")]
-os.environ.setdefault("LABVIEWMCP_TARGET_BITNESS", "64")
-os.environ.setdefault("LABVIEWMCP_CACHE_DIR", str(CACHE))
-import lvheap  # noqa: E402
-import lvkeep  # noqa: E402
-import lvtext  # noqa: E402
-import worker  # noqa: E402
-
-lvheap.run_pylabview = worker._inproc_pylabview  # no second python per VI, whoever extracts one
-
-
-class Fail(Exception):
-    """A message for the agent, printed without a traceback."""
-
 
 class Usage(Exception):
     """The command line is wrong: why, in a few words. It is printed with what the command takes."""
@@ -92,83 +78,9 @@ def win(path):
     return Path(f"{m[1]}:{m[2] or '/'}" if m else path).absolute()
 
 
-# ---- the engine: labview-mcp's reader and composer, called in this process ------------------------------------------
-
 def _attr(s):
     """Text for an XML attribute in double quotes."""
     return html.escape(s, quote=False).replace('"', "&quot;")
-
-
-def _engine(module, argv):
-    """Run the vendored script's main(argv). Returns (exit code, stdout, stderr)."""
-    out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        try:
-            code = __import__(module).main(argv)
-        except SystemExit as e:
-            code = worker._exit_code(e)
-        except Exception as e:  # a construct the engine trips over, worth one line and not a traceback
-            import traceback  # here and below: slow to load, seldom needed
-            at = traceback.extract_tb(e.__traceback__)[-1]
-            print(f"{type(e).__name__}: {e} ({Path(at.filename).name}:{at.lineno})", file=err)
-            code = 1
-    return code or 0, out.getvalue(), err.getvalue()
-
-
-def read_full(vi):
-    if not vi.is_file():
-        raise Fail(f"no such file: {vi}")
-    with tempfile.TemporaryDirectory() as tmp:
-        out = Path(tmp) / "o.xml"
-        code, so, se = _engine("vi2aixml", [str(vi), str(out)])
-        if code or not (out.exists() or so):
-            raise Fail(f"cannot read {vi.name}: {(se or so).strip()[-600:]}")
-        return out.read_text(encoding="utf8") if out.exists() else so
-
-
-def compose(full_xml, vi, old=None, wishes=None, relayout=False):
-    """Build the VI, laid out like the VI `old` where one is given, with the new objects where `wishes` say (see
-    lvkeep.Keep). Returns (how it was laid out, what the composer had to leave out). When the old layout cannot be
-    kept, the whole diagram is laid out anew only with `relayout`: that moves everything someone drew."""
-    import aixml2vi
-    why = None
-    if old:
-        try:
-            aixml2vi.Composer.keep = lvkeep.Keep(old, wishes)
-            return compose(full_xml, vi)
-        except Exception as e:
-            if "UNSUPPORTED" in str(e):
-                raise
-            if os.environ.get("LV_DEBUG"):
-                import traceback
-                traceback.print_exc()
-            why = e
-        finally:
-            aixml2vi.Composer.keep = None
-    aixml2vi.Composer.reserved = {int(u) for u in re.findall(r'\buid="(\d+)"', full_xml)}
-    with tempfile.TemporaryDirectory() as tmp:
-        src = Path(tmp) / "in.xml"
-        src.write_text(full_xml, encoding="utf8")
-        code, so, se = _engine("aixml2vi", [str(src), str(vi)])
-    if code or not vi.exists():
-        lines = [l for l in se.splitlines() if l.strip()]
-        why = [l for l in lines if "UNSUPPORTED" in l] or lines[-4:] or ["unknown reason"]
-        raise Fail("cannot compose: " + "\n".join(why))
-    if why and not relayout:                                  # the text is fine, it is the old layout that did not go in
-        _drop(vi)
-        raise Fail(f"cannot keep the layout of the old diagram ({type(why).__name__}: {str(why).strip()[:300]}), nothing written.\n"
-                   "  lv write --relayout lays the whole diagram out anew: everything on it moves.")
-    _new_size(vi)
-    kept = [l.split(": ", 1)[1] for l in so.splitlines() if l.startswith("layout: ")]
-    return ", ".join(kept) or "auto layout", [l for l in so.splitlines() if re.search(r"not composed|skipped comment|left off|no free spot", l)]
-
-
-def _new_size(vi):
-    """Pad the file so that its size differs from every version written in the last 100 s. LabVIEW's compiled object
-    cache knows a VI by path, size and date, and takes dates within about 10 s as equal: without this an edited VI
-    of the same size runs its old code. LabVIEW ignores the bytes after the resource file's end."""
-    with vi.open("ab") as f:
-        f.write(bytes((int(time.time() * 10) - f.tell()) % 1024))
 
 
 def to_compact(full_xml, vi):
@@ -412,7 +324,7 @@ class LabVIEW_:
             del v, held
             return got
         got = self.call(go)
-        _new_size(vi)
+        lvfile.new_size(vi)
         return got
 
     def busy(self, vi):
@@ -566,7 +478,7 @@ def _helper(name, **places):
         text = src.read_text(encoding="utf8")
         for k, x in places.items():
             text = text.replace(f"@{k}@", _attr(x))
-        compose(from_compact(text, vi), vi)
+        lvfile.compose(from_compact(text, vi), vi)
     return vi
 
 
@@ -599,11 +511,8 @@ def _windows_from(live, draft, to):
                 ours.insert(list(ours).index(ours.find(before)), copy.deepcopy(y))
             elif x is not None:
                 ours.remove(x)
-    with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
-        main, other = lvheap.extract(str(draft), a), lvheap.extract(str(live), b)
-        for heap in ("_BDHb.xml", "_FPHb.xml"):
-            tree, theirs = ET.parse(main[:-4] + heap), ET.parse(other[:-4] + heap).getroot()
-            ours = tree.getroot()
+    with opened(draft) as new, opened(live) as shown:
+        for ours, theirs in ((new.diagram, shown.diagram), (new.panel, shown.panel)):
             take(ours, theirs, ("winFlags", "pBounds", "origin"), "instrStyle")
             p, q = (r.find("root/paneHierarchy") for r in (ours, theirs))
             if p is not None and q is not None and p.get("class") == q.get("class") == "pane":
@@ -612,12 +521,10 @@ def _windows_from(live, draft, to):
                 for e in p.find("partsList"):  # the content and the scroll bars, which follow the size of the window
                     if e.findtext("partID") in ("28", "38", "39", "44") and (w := was.get(e.findtext("partID"))) is not None:
                         take(e, w, ("objFlags", "bounds"), "partID")
-            tree.write(main[:-4] + heap, encoding="utf-8", xml_declaration=True)
         try:
-            lvheap.rebuild(main, str(to))
-        except RuntimeError:  # pylabview cannot repack every VI it can unpack
+            new.save(to)
+        except CannotRepack:
             return False
-    _new_size(to)
     return True
 
 
@@ -817,18 +724,13 @@ def outline(root):
 
 def _ctl_text(ctl):
     """A type definition as text: the type that its users get."""
-    import vi2aixml
-    if not ctl.is_file():
-        raise Fail(f"no such file: {ctl}")
-    tree, _, why = vi2aixml._ctl_typedef(str(ctl))
-    if tree is None or not (kind := vi2aixml.aixml_type(tree)):
-        raise Fail(f"cannot read {ctl.name}: {why or 'it is a custom control and no type definition, it gives its users no type'}")
+    kind = lvfile.read_type(ctl)
     return f'<Typedef _name="{_attr(ctl.name)}" type="{_attr(kind)}"/>\n'
 
 
 def _text(p):
     """What an agent reads of a file: a VI as compact AIXML, a .ctl as the type it defines."""
-    return _ctl_text(p) if p.suffix.lower() == ".ctl" else to_compact(read_full(p), p)
+    return _ctl_text(p) if p.suffix.lower() == ".ctl" else to_compact(lvfile.read(p), p)
 
 
 def cmd_read(paths, opt):
@@ -881,12 +783,9 @@ def patch_constants(vi, changed, new_xml, out):
     False when one of them cannot be found or encoded; the caller then rebuilds."""
     import aixml2vi
     full = _elements(ET.fromstring(lvtext.PI.sub("", new_xml)))
-    with tempfile.TemporaryDirectory() as tmp:
-        main = lvheap.extract(str(vi), tmp)
-        heap = main[:-4] + "_BDHb.xml"
-        tree = ET.parse(heap)
+    with opened(vi) as f:
         by_uid = {}
-        for dco in tree.getroot().iter("dco"):
+        for dco in f.diagram.iter("dco"):
             ddo = dco.find("ddo")
             if dco.get("class") == "bDConstDCO" and ddo is not None:
                 for u in (dco.get("uid"), ddo.get("uid")):
@@ -901,14 +800,11 @@ def patch_constants(vi, changed, new_xml, out):
                 hit[0].find("ConstValue").text = aixml2vi.const_value(t, e.get("value"))
             except Exception:
                 return False
-        tree.write(heap, encoding="utf-8", xml_declaration=True)
         try:
-            lvheap.rebuild(main, str(out))
-        except RuntimeError:  # pylabview cannot repack every VI it can unpack
-            out.unlink(missing_ok=True)
+            f.save(out)
+        except CannotRepack:
             return False
-    values = {u: e.get("value") for u, e in _elements(ET.fromstring(lvtext.PI.sub("", read_full(out)))).items()}
-    _new_size(out)
+    values = {u: e.get("value") for u, e in _elements(ET.fromstring(lvtext.PI.sub("", lvfile.read(out)))).items()}
     return all(values.get(c.get("uid")) == full[c.get("uid")].get("value") for c in changed)
 
 
@@ -994,7 +890,7 @@ def _spots(lv, vi, added):
     import lvlayout
     from collections import Counter
     s, at = _layout(lv, vi)
-    heap = lvlayout._heap(vi)
+    heap = lvkeep.Heap.of(vi)
     known = lambda u: heap.full.get(str(s.terminal.get(u, u)))
     rooms = {r.diagram: r for r in lvlayout.rooms(vi, s, at)}
     holder = {d.get("uid"): e.get("uid") for e in heap.full.values() for d in e.findall("diagramList/*")}
@@ -1070,17 +966,15 @@ def patch_comments(lv, vi, added, reworded, removed, out):
     """Add, reword and remove diagram comments in a copy of the VI and touch nothing else, so the layout stays as
     drawn. Returns (what it did, notes), or None when it cannot."""
     import aixml2vi
+    import lvheap
     spots = _spots(lv, vi, added) if added else []
     if spots is None:
         return None
     did, notes, want = [], [n for *_, n in spots if n], {}
-    with tempfile.TemporaryDirectory() as tmp:
-        main = lvheap.extract(str(vi), tmp)
-        path = main[:-4] + "_BDHb.xml"
-        tree = ET.parse(path)
-        heap = lvkeep.Heap(tree.getroot())
-        plane = {c: z for z in tree.getroot().iter("zPlaneList") for c in z}
-        uid = max(int(u) for f in (path, main[:-4] + "_FPHb.xml") for u in re.findall(r'\buid="(\d+)"', Path(f).read_text(encoding="utf8", errors="replace")))
+    with opened(vi) as f:
+        heap = lvkeep.Heap(f.diagram)
+        plane = {c: z for z in f.diagram.iter("zPlaneList") for c in z}
+        uid = f.last_uid()
         text = lambda e: '"%s"' % lvheap.lv_text(aixml2vi.unescape(e.get("comment")))
         for e in reworded:
             lab = heap.full.get(e.get("uid"))
@@ -1119,17 +1013,14 @@ def patch_comments(lv, vi, added, reworded, removed, out):
             z.set("elements", str(len(z)))
             want[str(uid)] = e.get("comment")
             did.append(f"comment #{uid} added" + (f" near #{near}" if near else "") + f" at {x},{y}")
-        tree.write(path, encoding="utf-8", xml_declaration=True)
         try:
-            lvheap.rebuild(main, str(out))
-        except RuntimeError:                                  # pylabview cannot repack every VI it can unpack
-            out.unlink(missing_ok=True)
+            f.save(out)
+        except CannotRepack:
             return None
-    got = {e.get("uid"): e.get("comment") for e in _comments(read_full(out))[1]}
+    got = {e.get("uid"): e.get("comment") for e in _comments(lvfile.read(out))[1]}
     if any(got.get(u) != c for u, c in want.items()):
         out.unlink(missing_ok=True)
         return None
-    _new_size(out)
     did += [f"{len(n)} comment(s) {what}" for n, what in ((reworded, "reworded"), (removed, "removed")) if n]
     return ", ".join(did), notes
 
@@ -1164,7 +1055,7 @@ def _relink(lv, wanted, draft):
     """Have LabVIEW put back the typedef links that the composer cannot write: a typedef in a typedef, an array, a
     member of a library. Returns (notes, uids that LabVIEW replaced by a linked object)."""
     import aixml2vi
-    have, jobs = _elements(ET.fromstring(lvtext.PI.sub("", read_full(draft)))), []
+    have, jobs = _elements(ET.fromstring(lvtext.PI.sub("", lvfile.read(draft)))), []
     for u, e in _elements(ET.fromstring(lvtext.PI.sub("", wanted))).items():
         if e.get("ctl") and u in have and not have[u].get("ctl"):
             ctl = Path(e.get("ctl").replace(r"\5C", "\\"))
@@ -1191,26 +1082,24 @@ def _settle(lv, draft):
     shutil.copyfile(draft, saved)
     try:
         lv.arrange(saved, [])
-        a, b = (list(ET.fromstring(lvtext.PI.sub("", read_full(f))).iter()) for f in (draft, saved))
+        a, b = (list(ET.fromstring(lvtext.PI.sub("", lvfile.read(f))).iter()) for f in (draft, saved))
         back = {y.get("uid"): x.get("uid") for x, y in zip(a, b) if x.get("uid") != y.get("uid")}
         if len(a) != len(b) or not back or not all((u or "").isdigit() for pair in back.items() for u in pair):
             return draft
-        with tempfile.TemporaryDirectory() as tmp:
-            main = Path(lvheap.extract(str(saved), tmp))
-            heap = main.with_name(main.stem + "_BDHb.xml")
-            text, links = heap.read_text(encoding="utf8"), main.read_text(encoding="utf8")
-            if any(f'uid="{u}"' in text for u in back.values()):
+        with opened(saved) as f:
+            objects = [e for e in f.diagram.iter() if e.get("uid")]
+            if {e.get("uid") for e in objects} & set(back.values()):
                 return draft
-            heap.write_text(re.sub(r'uid="(\d+)"', lambda m: f'uid="{back.get(m[1], m[1])}"', text), encoding="utf8")
-            start, end = links.index("<LIbd"), links.index("</LIbd>")
-            named = lambda m: f"<Offset>0x{int(back.get(str(int(m[1], 16)), int(m[1], 16))):04X}</Offset>"
-            main.write_text(links[:start] + re.sub(r"<Offset>0x([0-9A-Fa-f]+)</Offset>", named, links[start:end]) + links[end:], encoding="utf8")
-            lvheap.rebuild(str(main), str(saved))
-        _new_size(saved)
+            for e in objects:
+                e.set("uid", back.get(e.get("uid"), e.get("uid")))
+            for link in f.main.iterfind(".//LIbd//Offset"):
+                if u := back.get(str(int(link.text, 16))):
+                    link.text = f"0x{int(u):04X}"
+            f.save()
         if _code(saved) == _code(draft) and not lv.errors(saved):
             _drop(draft)
             draft, saved = saved, draft
-    except (Fail, RuntimeError, ValueError, OSError):         # the draft is good as it is, only its uids are not LabVIEW's
+    except (Fail, ValueError, OSError):                       # the draft is good as it is, only its uids are not LabVIEW's
         if os.environ.get("LV_DEBUG"):
             import traceback
             traceback.print_exc()
@@ -1234,7 +1123,7 @@ def _lost(wanted, draft, relinked=()):
     import lvmerge
     if re.search(r'\buid="[^"]*[^0-9"]', wanted):  # named by the author: the file has numbers, nothing to compare by
         return []
-    said = [c.split(" ", 1)[1] for c in lvmerge.changes(wanted, read_full(draft))
+    said = [c.split(" ", 1)[1] for c in lvmerge.changes(wanted, lvfile.read(draft))
             if re.match(r"- (?!<|Event )|~ .*: (input .*|type|ctl|mode|concat) .* -> ", c)
             and not any(re.search(rf'(Control|Indicator|Constant)( "[^"]*")? {u}\b', c) for u in relinked)]
     return [f"NOT in the file: {c}" for c in said[:10]] + ([f"... and {len(said) - 10} more"] if len(said) > 10 else [])
@@ -1248,8 +1137,8 @@ def _callers(vi):
 
 
 def _is_global(vi):
-    import aixml2vi
-    el = lvheap.Bundle(aixml2vi._extract_callee(str(vi))).main.find("LVSR/Section/Instrument")
+    with opened(vi) as f:
+        el = f.main.find("LVSR/Section/Instrument")
     return el is not None and el.get("Type") == "Global"
 
 
@@ -1280,7 +1169,7 @@ def _put(lv, draft, v):
     found = lv.in_memory([v], state=False) if lv and lv.before else []
     if found:
         lv.pin(draft, found)
-    _new_size(draft)                                          # LabVIEW saved it: without this the next read of a second
+    lvfile.new_size(draft)                                          # LabVIEW saved it: without this the next read of a second
     os.replace(draft, v)                                      # change within 10 s shows the first one
     if found:
         lv.reload(found)
@@ -1301,7 +1190,7 @@ def cmd_write(paths, opt):
             draft = v.with_name(f"{v.stem}.lv-draft.vi")
             try:
                 _leftovers(v)
-                old = read_full(v) if v.exists() else ""
+                old = lvfile.read(v) if v.exists() else ""
                 have = set(re.findall(r'\buid="(\d+)"', old))
                 # near= and below= stay on the comments for now: those can go in without a rebuild
                 asked, wishes, there = _wishes(from_compact(x.read_text(encoding="utf8"), v), have)
@@ -1336,7 +1225,7 @@ def cmd_write(paths, opt):
                         if not lvtext.PI.search(new):
                             new = _trailers(old, new)
                 if not done:
-                    laid, notes = compose(new, draft, v if swap else None, wishes, opt.get("--relayout"))
+                    laid, notes = lvkeep.compose(new, draft, v, wishes, opt.get("--relayout")) if swap else lvfile.compose(new, draft)
                     unlinked, relinked = _relink(lv, new, draft)
                     if lv and swap and re.search(r'<Call\b[^>]*\btarget="[^"]*\.vim"', new):
                         draft = _settle(lv, draft)
@@ -1394,7 +1283,7 @@ def _tidy(lv, draft, sized):
         if spots and not sized:
             lv.panel_window(tidy, min(max(width, 320), 1400), min(max(height, 200), 800))
         if _code(tidy) == _code(draft) and not lv.errors(tidy):
-            _new_size(tidy)
+            lvfile.new_size(tidy)
             _drop(draft)
             return tidy
     except Fail:                                              # the layout is a nicety, the code is not
@@ -1440,7 +1329,7 @@ def _outside(vi, old=None):
 
 def _code(vi):
     """The VI as text without the name of the file."""
-    return to_compact(read_full(vi), vi).partition(">")[2]
+    return to_compact(lvfile.read(vi), vi).partition(">")[2]
 
 
 def _layout(lv, vi, s=None):
@@ -1561,7 +1450,6 @@ def cmd_layout(args, opt):
                 shutil.copyfile(last, draft)
                 _drop(last)
                 lvlayout.set_tables(draft, want)
-                _new_size(draft)
             if _code(draft) != _code(v):
                 raise Fail("nothing written: LabVIEW updates the code of this older VI when it saves it. Save it in LabVIEW once, then try again")
             if (after := lv.errors(draft)) and not before:
@@ -1645,7 +1533,7 @@ def _probe(full, probes):
 
 def cmd_run(args, opt):
     vi = win(args[0])
-    full = read_full(vi)
+    full = lvfile.read(vi)
     root = ET.fromstring(lvtext.PI.sub("", full))
     controls, outputs = ([_plain(e.get("_name")) for e in root.iter(t)] for t in ("Control", "Indicator"))
     charts = {_plain(e.get("_name")): e.get("type") for e in root.iter("Indicator") if e.get("style") == "graph21717"}
@@ -1670,7 +1558,7 @@ def cmd_run(args, opt):
                 target = vi.with_name(f"{vi.stem}.lv-probe.vi")
                 log.unlink(missing_ok=True)
                 shutil.copyfile(_helper("tap", LOG=str(log).replace("\\", r"\5C").replace(":", r"\3A")), tap)
-                compose(tapped, target)
+                lvfile.compose(tapped, target)
                 if e := lv.errors(target):
                     raise Fail("LabVIEW refuses the copy with the probes, not run:\n  " + "\n  ".join(e))
             seconds = float(opt.get("--seconds", 30))
@@ -1698,7 +1586,7 @@ def cmd_see(paths, opt):
     if opt.get("--changed") or "--since" in opt:
         import lvmerge
         with _versions(f"{opt.get('--since', 'HEAD')}:{paths[0]}") as (old,):
-            marks, gone = lvmerge.changed(read_full(old), read_full(vi))
+            marks, gone = lvmerge.changed(lvfile.read(old), lvfile.read(vi))
         if gone:
             print(f"note: {gone} object(s) are gone, a picture cannot show that. lv diff lists them.")
         if not marks:
@@ -1752,7 +1640,7 @@ def _see_piece(vi, uids, marks, to):
         if not found:
             print("no picture: nothing that was asked for can be shown")
             return 1
-        _new_size(copy)
+        lvfile.new_size(copy)
         with LabVIEW_() as lv:
             lv.see(copy, diagram=to)
             joints = [a[4] for a in lv.geometry(copy, wires).values()] if wires else []
@@ -1846,14 +1734,14 @@ def _pane(path):
     """A subVI's terminals as the Call element that uses it."""
     import resolve
     real = Path(path) if os.path.exists(path) else Path(resolve.materialize(path))
-    root = ET.fromstring(lvtext.PI.sub("", read_full(real)))
+    root = ET.fromstring(lvtext.PI.sub("", lvfile.read(real)))
     on = lambda tag: [e for e in root.iter(tag) if e.get("conIdx")]
     one = lambda e: f"{e.get('_name')} ({(e.get('type') or '')[:70]}{', required' if e.get('connection') == 'required' else ''})"
     return f"    in:  {'; '.join(map(one, on('Control'))) or '-'}\n    out: {'; '.join(map(one, on('Indicator'))) or '-'}"
 
 
 def cmd_find(words, opt):
-    ref = (VENDOR / "docs" / "aixml-reference.md").read_text(encoding="utf8")
+    ref = (lvfile.VENDOR / "docs" / "aixml-reference.md").read_text(encoding="utf8")
     table = ref.partition("<!-- BEGIN generated: node terminals")[2].partition("<!-- END")[0]
     nodes = {c[1].strip(" `"): c for l in table.splitlines() if l.startswith("| `") and len(c := l.split("|")) == 5}
     examples = [e for f in sorted((HERE / "examples").glob("*.xml")) for e in ET.parse(f).iter("Node")]
@@ -1892,7 +1780,7 @@ def _texts(files):
     root = _project(Path(os.path.commonpath([f.parent for f in files])))
     # a VI's text holds the types of the typedefs it uses, and its form is the engine's
     stamp = hashlib.sha1(repr(sorted((str(f), f.stat().st_size, f.stat().st_mtime_ns)
-                                     for f in [*root.rglob("*.ctl"), HERE / "lvtext.py", ENGINE / "vi2aixml.py"])).encode()).hexdigest()
+                                     for f in [*root.rglob("*.ctl"), HERE / "lvtext.py", lvfile.ENGINE / "vi2aixml.py"])).encode()).hexdigest()
     store = CACHE / "texts" / (hashlib.sha1(os.path.normcase(str(root)).encode()).hexdigest()[:16] + ".z")
     kept = {}
     with contextlib.suppress(Exception):
@@ -2021,7 +1909,7 @@ def cmd_diff(args, opt):
         rev, path = _rev(args[0])
         args = [f"{rev or 'HEAD'}:{path}", path]
     with _versions(*args) as (a, b):
-        print("\n".join(lvmerge.changes(read_full(a), read_full(b))) or "same diagram and panel")
+        print("\n".join(lvmerge.changes(lvfile.read(a), lvfile.read(b))) or "same diagram and panel")
 
 
 def cmd_merge(args, opt):
@@ -2036,7 +1924,7 @@ def cmd_merge(args, opt):
         v = win(opt["-o"]) if "-o" in opt else here
         if here.read_bytes() != ours.read_bytes() and v == here:
             raise Fail(f"{v} is not the version of ours any more. -o M.vi writes the merge elsewhere.")
-        b, o, t = map(read_full, (base, ours, theirs))
+        b, o, t = map(lvfile.read, (base, ours, theirs))
         # A side that changed nothing: the file of the other side is the merge, with its look and layout.
         whole = ours if not lvmerge.changes(b, t) else theirs if not lvmerge.changes(b, o) else None
         text, clashes = lvmerge.merge(b, o, t)

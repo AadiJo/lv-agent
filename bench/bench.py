@@ -66,9 +66,10 @@ def _resource(vi):
 def _one(vi):
     """What lv makes of one VI. A step that fails gives its message: that has to stay the same too."""
     import lv
+    import lvfile
     import lvheap
+    import lvkeep
     import lvlayout
-    lv._engine("lvtext", [])                                  # sets the in-process pylabview, as lv itself does
     out, times = {}, {}
 
     def step(name, do):
@@ -96,12 +97,12 @@ def _one(vi):
         with tempfile.TemporaryDirectory() as tmp:
             new = Path(tmp) / "a" / "b" / "c" / vi.name       # the composer looks for callees two folders up: not among the
             new.parent.mkdir(parents=True)                    # copies of the other workers
-            said = lv.compose(full, new, old)
+            said = lvkeep.compose(full, new, old) if old else lvfile.compose(full, new)
             return repr(said).encode() + _resource(new)
 
     with tempfile.TemporaryDirectory() as tmp:
         step("extract", lambda: extract(tmp)[1])
-    full = step("read", lambda: lv.read_full(vi))
+    full = step("read", lambda: lvfile.read(vi))
     if full:
         step("text", lambda: lv.to_compact(full, vi))
         s = step("scene", lambda: lvlayout.scene(vi))
