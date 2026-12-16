@@ -954,8 +954,9 @@ class Keep:
                   "Instrument": ("DebugCapable", "PrintAfterExec"), "Unknown": ("AlignGridFP", "AlignGridBD"),
                   "ButtonsHidden": (), "FrontPanel": (), "Flags0C": (), "Flags12": ()}
 
-    def settings(self, out_dir, base, main):
-        """The old VI's icon, the layers of the icon editor, its window title and its properties."""
+    def settings(self, files, base, main):
+        """The old VI's icon, the layers of the icon editor, its window title and its properties.
+        `files` are the sidecars of the new VI, name -> bytes."""
         for tag in ("ICON", "icl4", "icl8"):
             old, new = self.old.main.find(tag + "/Section"), main.find(tag)
             if old not in self.old.files:
@@ -967,14 +968,14 @@ class Keep:
                 main.insert(list(main).index(main.find("ICON")) + 1, new)
             name = f"{base}_{tag}.png"
             new[:] = [ET.Element("Section", {"Index": "0", "Format": "png", "File": name})]
-            (Path(out_dir) / name).write_bytes(self.old.files[old])
+            files[name] = self.old.files[old]
         if (title := self.old.main.find("TITL")) is not None and main.find("TITL") is None:
             main.insert(list(main).index(main.find("ICON")), copy.deepcopy(title))
         old, new = self.old.main.find("VITS/Section"), main.find("VITS/Section")
         if old in self.old.files and new is not None and new.get("File"):
-            f = Path(out_dir) / new.get("File")
-            tags = self.tags(self.old.files[old]) | self.tags(f.read_bytes())
-            f.write_bytes(struct.pack(">I", len(tags)) + b"".join(struct.pack(">I", len(x)) + x for t in tags.items() for x in t))
+            name = new.get("File")
+            tags = self.tags(self.old.files[old]) | self.tags(files[name])
+            files[name] = struct.pack(">I", len(tags)) + b"".join(struct.pack(">I", len(x)) + x for t in tags.items() for x in t)
         for tag, names in self.PROPERTIES.items():
             old, new = (m.find("LVSR/Section/" + tag) for m in (self.old.main, main))
             if old is not None and new is not None:

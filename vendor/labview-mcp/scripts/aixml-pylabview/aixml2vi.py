@@ -23,6 +23,7 @@ import copy
 import csv
 import functools
 import html
+import io
 import json
 import os
 import pathlib
@@ -38,6 +39,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # the bundle's ._pth leaves it off
 import lvheap  # noqa: E402
+import lvpack  # noqa: E402
 import resolve  # noqa: E402
 import wire_route  # noqa: E402
 
@@ -2209,7 +2211,7 @@ def move_obj(o, dy, dx, scales=True):
                     outer.append(c)
 
 
-def write_icon(png, out_dir, base, main):
+def write_icon(png, files, base, main):
     """THE VI's ICON from a 32x32 image, as LabVIEW's Set VI Icon from File writes it - with no
     LabVIEW. Measured 2026-12-04 (C:\\Temp\\LVMCP_Tidy, one composed VI with and without the
     lvai_set_vi_icon step): LabVIEW wrote three resources and nothing else - icl8 (8 bpp), icl4
@@ -2246,7 +2248,9 @@ def write_icon(png, out_dir, base, main):
         flat = [v for c in pal for v in rgb(c)]
         img.putpalette(flat + [0] * (768 - len(flat)), rawmode="RGB")
         img.putdata(data)
-        img.save(os.path.join(out_dir, "%s_%s.png" % (base, tag)), format="PNG")
+        out = io.BytesIO()
+        img.save(out, format="PNG")
+        files["%s_%s.png" % (base, tag)] = out.getvalue()
         if main.find(tag) is None:
             # in LabVIEW's order, ICON - icl4 - icl8
             el = ET.Element(tag)
@@ -15268,7 +15272,7 @@ class Composer:
     XCTL_METHOD_TERMS = ("Display State In", "Display State Out", "Container State",
                          "error in", "error in (no error)", "error out")
 
-    def _write_vims(self, m, out_dir, base):
+    def _write_vims(self, m, base):
         """An XControl METHOD's signature, the VIMS block only a Method VI carries - without it
         LabVIEW refuses the file, "Resource not found" (the XControl sweep, 2026-10-22). Read off
         the six methods of the installation: u16 the return value's conIdx (FFFF none), u16 0,
@@ -15283,8 +15287,7 @@ class Composer:
         params = sorted(c for c, ind in own if not ind or (ind and len(outs) > 1))
         data = struct.pack(">HHH", ret, 0, len(params)) + b"".join(struct.pack(">HH", c, 0xFFFF) for c in params)
         fname = base + "_VIMS.bin"
-        with open(os.path.join(out_dir, fname), "wb") as f:
-            f.write(data)
+        self.files[fname] = data
         vims = ET.Element("VIMS")
         ET.SubElement(vims, "Section", {"Index": "0", "Format": "bin", "File": fname})
         rtsg = m.find("RTSG")
@@ -16159,11 +16162,14 @@ class Composer:
                     pid = annex.find("partID")
                     annex.insert(list(annex).index(pid) + 1 if pid is not None else 0, h)
 
-    def write(self, out_dir, base):
-        os.makedirs(out_dir, exist_ok=True)
-        for f in os.listdir(self.skel):
-            if f.endswith(".bin") or f.endswith(".png"):
-                shutil.copy(os.path.join(self.skel, f), os.path.join(out_dir, f.replace("skeleton", base)))
+    def finish(self, base):
+        """The last steps after compose(): then fp, bd, main and files are the whole bundle. lv-agent patch: the
+        bundle stays in memory."""
+        self.files = {}                         # sidecar name -> bytes
+        for name in os.listdir(self.skel):
+            if name.endswith((".bin", ".png")):
+                with open(os.path.join(self.skel, name), "rb") as f:
+                    self.files[name.replace("skeleton", base)] = f.read()
         # Only the lists this composer grows get a fresh count. `elements` is NOT always a child
         # count: the connector pane's `cons` is a sparse array whose `elements` is the SLOT count
         # (16 on 4833) with one child per wired slot, each carrying its own `index`. Recounting
@@ -16237,19 +16243,15 @@ class Composer:
         fit_heap_text(self.bd)
         escape_heap_control_chars(self.fp)
         escape_heap_control_chars(self.bd)
-        ET.ElementTree(self.fp).write(os.path.join(out_dir, base + "_FPHb.xml"),
-                                      encoding="utf-8", xml_declaration=True)
-        ET.ElementTree(self.bd).write(os.path.join(out_dir, base + "_BDHb.xml"),
-                                      encoding="utf-8", xml_declaration=True)
         m = self.main
         for sec in m.iter():
             if sec.get("File"):
                 sec.set("File", sec.get("File").replace("skeleton", base))
         if getattr(self, "icon_png", None):
-            write_icon(self.icon_png, out_dir, base, m)
+            write_icon(self.icon_png, self.files, base, m)
             self.report.append("icon written from %s" % os.path.basename(self.icon_png))
         elif self.keep:                                         # lv-agent patch 12
-            self.keep.settings(out_dir, base, m)
+            self.keep.settings(self.files, base, m)
         m.find("LVSR/Section").set("Name", self.vi_name)
         exe = m.find("LVSR/Section/Execution")
         ins = m.find("LVSR/Section/Instrument")
@@ -16286,7 +16288,7 @@ class Composer:
             m.insert(0, libn)
             m.find("LVSR/Section/Instrument").set("Type", self.xctl_role)
             if self.xctl_role == "Method":
-                self._write_vims(m, out_dir, base)
+                self._write_vims(m, base)
         if getattr(self, "facade_lib", None):
             lvsr = m.find("LVSR/Section")
             # and the WINDOW of a facade, which the XControl shows: no title bar, menu bar or
@@ -16328,7 +16330,7 @@ class Composer:
         m.find("CPC2/Section/TypeDesc").set("TypeID", "2")
         vctp = m.find("VCTP")
         vctp.remove(vctp.find("Section"))
-        vctp.append(self.types.vctp_section(out_dir, base))
+        vctp.append(self.types.vctp_section(self.files, base))
         # The password hash is salted with the terminal counts of the CPC2 interface, which BDPW
         # names by its FLAT type id - the skeleton's 2 named whatever landed there. LabVIEW 2026
         # let that pass on its own 26 files; a 25-stamped VI with a pane was "Another user tampered
@@ -16348,8 +16350,7 @@ class Composer:
             m.insert(list(m).index(m.find("FPHb")), blk)
             for i, hx in sorted(self.piccs.items()):
                 fn = "%s_PICC%d.bin" % (base, i)
-                with open(os.path.join(out_dir, fn), "wb") as f:
-                    f.write(bytes.fromhex(hx))
+                self.files[fn] = bytes.fromhex(hx)
                 ET.SubElement(blk, "Section", {"Index": str(i), "Format": "bin", "File": fn})
         if getattr(self, "strs", None):
             # the STR block sits between FPEx and DSIM, as in LabVIEW's own files
@@ -16384,8 +16385,7 @@ class Composer:
                     # 2026-11-17)
                     png = kind == "MNGI" and data[:8] == b"\x89PNG\r\n\x1a\n"
                     fn = "%s_%s%d.%s" % (base, kind, i, "png" if png else "bin")
-                    with open(os.path.join(out_dir, fn), "wb") as f:
-                        f.write(data)
+                    self.files[fn] = data
                     attrs = {"Index": str(i), "PaddingLength": "0", "Format": "png", "File": fn} if png \
                         else {"Index": str(i), "Format": "bin", "File": fn}
                     ET.SubElement(blk, "Section", attrs)
@@ -16396,9 +16396,28 @@ class Composer:
                                 "GCDI", "CNST") if m.find(b) is not None]
         if compiled or m.find("LVSR/Section/Execution2").get("SourceOnly") != "1":
             raise RuntimeError("composed VI would carry compiled code: %s" % (compiled or "SourceOnly != 1"))
-        main_xml = os.path.join(out_dir, base + ".xml")
-        ET.ElementTree(m).write(main_xml, encoding="utf-8", xml_declaration=True)
-        return main_xml
+
+    def write_vi(self, path, base):
+        """Writes the VI to `path` after finish(). False when only pylabview can write it."""
+        heaps = {base + "_FPHb.xml": self.fp, base + "_BDHb.xml": self.bd}
+        try:
+            data = lvpack.pack(self.main, self.files.__getitem__, heaps.__getitem__, parsed=False)
+        except lvpack.Unknown:
+            return False
+        with open(path, "wb") as f:
+            f.write(data)
+        return True
+
+    def write(self, out_dir, base):
+        """Writes the bundle to `out_dir` after finish() and returns the path of its main XML."""
+        os.makedirs(out_dir, exist_ok=True)
+        for name, data in self.files.items():
+            with open(os.path.join(out_dir, name), "wb") as f:
+                f.write(data)
+        for suffix, root in (("_FPHb", self.fp), ("_BDHb", self.bd), ("", self.main)):
+            path = os.path.join(out_dir, base + suffix + ".xml")
+            ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
+        return path
 
 
 # The first LabVIEW major of a feature the composer can write, for a target OLDER than the parts
@@ -16500,27 +16519,30 @@ def build(src, out_vi, *, keep=None, reserved=frozenset(), parts=OWN_PARTS, bund
     c.caller_file = os.path.abspath(out_vi)   # relative links are computed from the caller FILE
     c.compose(src)
     base = os.path.splitext(os.path.basename(out_vi))[0]
-    # the bundle is an implementation detail unless `bundle` names a place for it: 719 left
-    # behind in %TEMP% (50 MB) before this was cleaned up, 2026-10-10
-    bdir = bundle or tempfile.mkdtemp(prefix="aixml2vi_")
+    c.finish(base)
+    # ATOMIC: rebuilt beside the target, then renamed over it. Written in place, a parallel
+    # agent's lvai_exec_state of a CALLER could load this file half-written (a contract stub
+    # replaced by its builder while another builder checks its VI against it, 2026-12-07);
+    # a rename hands LabVIEW either the old file or the new one
+    part = out_vi + ".part~"
     try:
-        main_xml = c.write(bdir, base)
-        if target is not None:
-            retarget_version(bdir, base, target)
-        # ATOMIC: rebuilt beside the target, then renamed over it. Written in place, a parallel
-        # agent's lvai_exec_state of a CALLER could load this file half-written (a contract stub
-        # replaced by its builder while another builder checks its VI against it, 2026-12-07);
-        # a rename hands LabVIEW either the old file or the new one
-        part = out_vi + ".part~"
-        try:
-            lvheap.rebuild(main_xml, part, timeout=rebuild_timeout)
-            replace_file(part, out_vi)
-        finally:
-            if os.path.exists(part):
-                os.remove(part)
+        if bundle or target is not None or not c.write_vi(part, base):
+            # a bundle on disk: the caller wants one, or only pylabview can write this VI. It is an
+            # implementation detail unless `bundle` names a place for it: 719 left behind in %TEMP%
+            # (50 MB) before this was cleaned up, 2026-10-10
+            bdir = bundle or tempfile.mkdtemp(prefix="aixml2vi_")
+            try:
+                main_xml = c.write(bdir, base)
+                if target is not None:
+                    retarget_version(bdir, base, target)
+                lvheap.rebuild(main_xml, part, timeout=rebuild_timeout)
+            finally:
+                if not bundle:
+                    shutil.rmtree(bdir, ignore_errors=True)
+        replace_file(part, out_vi)
     finally:
-        if not bundle:
-            shutil.rmtree(bdir, ignore_errors=True)
+        if os.path.exists(part):
+            os.remove(part)
     return c.report
 
 
