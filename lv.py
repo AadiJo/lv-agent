@@ -54,17 +54,12 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # the bundled python does not look beside the script
+# What only some commands need is imported in them: loading all of it takes longer than a read.
 import lvfile  # noqa: E402  before the others: it sets the path to the engine
-import lvedit  # noqa: E402
 import lvproject  # noqa: E402
-import lvrun  # noqa: E402
-import lvsee  # noqa: E402
-import lvsession  # noqa: E402
 import lvtext  # noqa: E402
 from lvfile import CACHE, HERE, Fail  # noqa: E402
 from lvproject import files_in, win  # noqa: E402
-from lvsession import Session  # noqa: E402
-from lvswap import Replacement  # noqa: E402
 from lvtext import Compact, Full  # noqa: E402
 
 BIG = 60_000  # characters; a read longer than this prints the outline instead
@@ -129,6 +124,8 @@ def cmd_read(paths, opt):
 
 
 def cmd_write(paths, opt):
+    import lvedit
+    from lvsession import Session
     if len(paths) % 2 or not paths:
         raise Usage("wrong number of files")
     pairs = [(win(x), win(v)) for x, v in zip(paths[::2], paths[1::2])]
@@ -175,6 +172,8 @@ def _print_layout(vi, s, at):
 
 
 def cmd_layout(args, opt):
+    import lvedit
+    from lvsession import Session
     v, ops = win(args[0]), args[1:]
     if not ops:
         with Session() as lv:
@@ -198,6 +197,7 @@ def _vis(paths):
 
 
 def cmd_check(paths, opt):
+    from lvsession import Session
     vis = list(_vis(paths))
     broken = 0
     with Session() as lv:
@@ -216,6 +216,8 @@ def cmd_check(paths, opt):
 
 
 def cmd_run(args, opt):
+    import lvrun
+    import lvsession
     png = win(opt["--png"]) if "--png" in opt else None
     end, got = lvrun.run(win(args[0]), args[1:], opt.get("--probe", []), float(opt.get("--seconds", 30)), png)
     print(end)
@@ -225,6 +227,8 @@ def cmd_run(args, opt):
 
 
 def cmd_see(paths, opt):
+    import lvsee
+    from lvsession import Session
     if len(paths) != 1:
         raise Usage("wrong number of files")
     vi = win(paths[0])
@@ -254,6 +258,8 @@ def cmd_see(paths, opt):
 
 
 def cmd_refresh(paths, opt):
+    import lvsession
+    from lvsession import Session
     if not lvsession.is_open():
         print("LabVIEW is not open: nothing holds an old copy, the next start reads the files from disk")
         return 0
@@ -276,6 +282,7 @@ def cmd_refresh(paths, opt):
 
 
 def cmd_quit(args, opt):
+    import lvsession
     print("LabVIEW has quit" if lvsession.quit_kept() else "lv keeps no LabVIEW open")
 
 
@@ -359,6 +366,8 @@ def cmd_diff(args, opt):
 
 def cmd_merge(args, opt):
     import lvmerge
+    from lvsession import Session
+    from lvswap import Replacement
     if len(args) == 1:
         args = [args[0], *(f":{n}:{args[0]}" for n in (1, 2, 3))]
     elif len(args) == 3:

@@ -1,5 +1,16 @@
 #!/bin/sh
-# The same command for Git Bash and WSL.
-here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
-script=$(wslpath -w "$here/lv.py" 2>/dev/null || cygpath -w "$here/lv.py")
+# The same command for Git Bash and WSL. The usual paths are translated without another program: starting one takes
+# Git Bash some 50 ms, and there were five.
+me=$0
+[ -L "$me" ] && me=$(readlink -f "$me")
+case $me in
+    /*) here=${me%/*} ;;
+    */*) here=$PWD/${me%/*} ;;
+    *) here=$PWD ;;
+esac
+case $here in
+    /mnt/[a-z]/*) drive=${here#/mnt/} script=${drive%%/*}:/${drive#*/}/lvstart.py ;;
+    /[a-zA-Z]/*) drive=${here#/} script=${drive%%/*}:/${drive#*/}/lvstart.py ;;
+    *) script=$(wslpath -w "$here/lvstart.py" 2>/dev/null || cygpath -w "$here/lvstart.py") ;;
+esac
 exec "$here/vendor/labview-mcp/tools/pylabview/runtime/python.exe" "$script" "$@"
