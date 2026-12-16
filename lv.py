@@ -144,10 +144,10 @@ def cmd_write(paths, opt):
     return bad
 
 
-def _print_layout(vi, s, at):
+def _print_layout(heap, s, at):
     import lvlayout
     import lvwire
-    box = lambda u: "{},{} {}x{}".format(*at[u][:4]) if at.get(u, (0,) * 4)[2] else "?"
+    box = lambda u: "" if u not in at else " {},{} {}x{}".format(*at[u][:4]) if at[u].width else " ?"  # a frame has none
     panel = []
 
     def go(e, depth):
@@ -156,8 +156,8 @@ def _print_layout(vi, s, at):
                 continue
             name = " ".join(filter(None, (c.tag if c.tag != "Node" else "", c.get("_name") or c.get("target") or c.get("_id") or c.get("selector"))))
             if u in s.terminal:
-                panel.append(f" {name} #{u} {box(int(u))}")
-            print(f"{' ' * depth}{name} #{u} {box(s.terminal.get(u, int(u)))}")
+                panel.append(f" {name} #{u}{box(int(u))}")
+            print(f"{' ' * depth}{name} #{u}{box(s.terminal.get(u, int(u)))}")
             go(c, depth + 1)
     print("diagram, x,y width x height:")
     go(s.root, 1)
@@ -165,21 +165,20 @@ def _print_layout(vi, s, at):
     print("wires, source -> ends: corners from the source to each end")
     for w in s.wires:
         print(f" {w.name} -> {' '.join(w.sinks)}: " + " | ".join(" ".join(f"{x},{y}" for x, y in l) for l in lvwire.paths(at[w.uid].joints)))
-    if over := lvlayout.overlaps(lvlayout.rooms(vi, s, at), at):
+    if over := lvlayout.overlaps(lvlayout.rooms(heap, s, at), at):
         print("overlaps:", *over.values(), sep="\n ")
-    if out := lvlayout.outside(vi, s):
+    if out := lvlayout.outside(heap, s):
         print("outside their structure:", *(x for x, _ in out.values()), sep="\n ")
 
 
 def cmd_layout(args, opt):
-    import lvedit
-    from lvsession import Session
+    import lvplace
     v, ops = win(args[0]), args[1:]
     if not ops:
-        with Session() as lv:
-            _print_layout(v, *lv.layout(v))
+        _print_layout(*lvplace.layout(v))
         return
     png = win(opt["-o"]) if "-o" in opt else None
+    import lvedit
     notes = lvedit.layout(v, ops, png)
     print(f"{v.name}: {len(ops)} layout change(s), same code" + (f", {png}" if png else ""))
     for note in notes:

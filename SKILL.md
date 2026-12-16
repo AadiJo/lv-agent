@@ -10,7 +10,7 @@ description: Read, search, write, check, run, probe, lay out, picture, compare a
 | command | does | LabVIEW |
 |---|---|---|
 | `lv read X.vi [--outline] [--under UID] [-o F.xml]` | VI as text. A big VI prints its outline, read the parts with `--under`. `lv read X.ctl` prints the type of a typedef | no |
-| `lv grep PATTERN [DIR\|FILE...] [--files]` | the lines that match in every VI and `.ctl` of the project, with their uids. Case does not matter. The first run on a project reads each file (about 20 s for 1400), after that 0.1 s | no |
+| `lv grep PATTERN [DIR\|FILE...] [--files]` | the lines that match in every VI and `.ctl` of the project, with their uids. Case does not matter. The first run on a project reads each file (about 6 s for 1400), after that 0.1 s | no |
 | `lv write F.xml X.vi [--replace]` | text to VI, only if LabVIEW accepts it and no caller breaks. Several pairs in one call are faster | yes |
 | `lv check X.vi\|DIR` | would it run, and if not, LabVIEW's Error List | yes |
 | `lv run X.vi "gain=2.5" "names=[\"a\"]" [--seconds N]` | set controls, run, print indicators, charts and graphs as JSON. After N s (30) it reads, then aborts | yes |
@@ -19,7 +19,7 @@ description: Read, search, write, check, run, probe, lay out, picture, compare a
 | `lv see X.vi [--diagram] [-o F.png]` | picture of the panel or diagram, as LabVIEW draws it. Read the PNG | yes |
 | `lv see X.vi --under UID[,UID...] [--mark UID[,UID...]] [-o F.png]` | picture of the piece that holds these objects: a structure, one case or event frame even when it is hidden, a node and what is around it. `--mark` draws a red box by hand around each object named | yes |
 | `lv see X.vi --changed [--since REV] [-o F.png]` | picture of what your edit changed: the piece with everything that is new or different since the last commit, each in a red box | yes |
-| `lv layout X.vi ["OP ..." ...] [-o F.png]` | where every object and wire is; with operations, move things and make room. The code stays the same | yes |
+| `lv layout X.vi ["OP ..." ...] [-o F.png]` | where every object and wire is; with operations, move things and make room. The code stays the same | for operations |
 | `lv refresh X.vi\|DIR [--discard]`, `lv refresh --cache` | reload VIs in the open LabVIEW after git or another tool changed them; clear the compiled code | open |
 | `lv find TEXT...` | terminal names of a node, path and pane of a subVI. Never guess either | no |
 | `lv diff X.vi`, `lv diff REV:X.vi X.vi`, `lv diff A.vi B.vi` | what changed in the code and panel, one line each: since the last commit, since a commit or branch, between two files | no |

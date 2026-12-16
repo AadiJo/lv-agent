@@ -305,7 +305,7 @@ def _spots(lv, vi, added):
     s, at = lv.layout(vi)
     heap = lvdiagram.Heap.of(vi)
     known = lambda u: heap.full.get(str(s.terminal.get(u, u)))
-    rooms = {r.diagram: r for r in lvlayout.rooms(vi, s, at)}
+    rooms = {r.diagram: r for r in lvlayout.rooms(heap, s, at)}
     holder = {d.get("uid"): e.get("uid") for e in heap.full.values() for d in e.findall("diagramList/*")}
     thing = lambda d, u: next((t[2] for t in rooms[d].things if t[0] == u), None) if d in rooms else None
     busy, start, out = {}, {}, []
@@ -544,7 +544,7 @@ def _tidy(lv, r, sized):
         s = lvlayout.scene(tidy)
         lv.arrange(tidy, [("clean", {})] + [("move", {"uid": int(e.get("uid")), "to": [0, 0]}) for e in lvlayout.controls(s)])
         s, at = lv.layout(tidy, s)
-        moves = lvlayout.free_comments(lvlayout.rooms(tidy, s, at), s, at)
+        moves = lvlayout.free_comments(lvlayout.rooms(lvdiagram.Heap.of(tidy), s, at), s, at)
         spots, (width, height) = lvlayout.panel(s, at)
         if moves or spots:
             lv.arrange(tidy, [("move", {"uid": int(u), "to": [*to]}) for u, to in (moves | spots).items()])
@@ -562,7 +562,7 @@ def _overlaps(lv, vi, old=None):
     """Notes on what lies on top of what on the diagram, without what did so in `old` already."""
     def look(f):
         s, at = lv.layout(f)
-        return lvlayout.overlaps(lvlayout.rooms(f, s, at), at)
+        return lvlayout.overlaps(lvlayout.rooms(lvdiagram.Heap.of(f), s, at), at)
     got = look(vi)
     if got and old:
         was = look(old)
@@ -581,7 +581,7 @@ def _overlaps(lv, vi, old=None):
 def _outside(vi, old=None):
     """Notes on what the border of its structure cuts off: (what was not so in `old`, what `old` hid already). The second
     is told too, because a picture then shows a wire that leads to nothing and looks like the edit's fault."""
-    look = lambda f: lvlayout.outside(f, lvlayout.scene(f))
+    look = lambda f: lvlayout.outside(lvdiagram.Heap.of(f), lvlayout.scene(f))
     got = look(vi)
     was = look(old) if got and old else {}
     worse = [x for u, (x, hidden) in got.items() if u not in was or hidden and not was[u][1]]

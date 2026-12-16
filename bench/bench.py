@@ -65,6 +65,7 @@ def _resource(vi):
 
 def _one(vi):
     """What lv makes of one VI. A step that fails gives its message: that has to stay the same too."""
+    import lvdiagram
     import lvfile
     import lvheap
     import lvkeep
@@ -108,7 +109,7 @@ def _one(vi):
         s = step("scene", lambda: lvlayout.scene(vi))
         out["scene"] = out["scene"] if s is None else sha(repr((s.diagram, sorted(s.terminal.items()), s.wires)))
         if s:
-            step("outside", lambda: sorted(lvlayout.outside(vi, s).items()))
+            step("outside", lambda: sorted(lvlayout.outside(lvdiagram.Heap.of(vi), s).items()))
         step("write new", lambda: compose(full))
         step("write over", lambda: compose(full, vi))
     step("rebuild", rebuild)

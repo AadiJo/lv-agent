@@ -3,6 +3,7 @@
 Points are (x, y) in absolute diagram pixels, except in `stretch` and `bend`, which take the (y, x) of the file.
 """
 from collections.abc import Container, Iterator
+from typing import NamedTuple
 
 import lvfile  # noqa: F401  first: it sets the path to the engine
 import wire_tree
@@ -116,21 +117,23 @@ def pieces(joints: list[int]) -> Iterator[Box]:
             yield Box(min(y, y2) - THICK, min(x, x2) - THICK, max(y, y2) + THICK, max(x, x2) + THICK)
 
 
-def stretch(table: str | None, ends: list[Point], axis: int, line: int, by: int, held: Container[int] = ()) -> tuple[list[Point], str | None] | None:
-    """A wire after a push: what is at or past `line` on `axis` (0 down, 1 right) moved on by `by`, so each piece that
-    crosses the line is that much longer. `ends` are the wire's old hotpoints (y, x), the source first. The ends
-    numbered in `held` stay where they are, and so does what the wire has level with them.
-    Returns (the ends, the table) as they are now, or None for a wire that it cannot lead to those ends."""
-    raw = bytes.fromhex(table or "")
-    moved = lambda i, k, v: v + by * (k == axis and v >= line and i not in held)
-    now: list[Point] = [(moved(i, 0, y), moved(i, 1, x)) for i, (y, x) in enumerate(ends)]
-    pack = lambda sizes: b"".join(bytes([v]) if v < 255 else bytes([255, v >> 8, v & 255]) for v in sizes)
-    step = lambda p, d, size: (p[0] + d[0] * size, p[1] + d[1] * size)
-    spot, pieces, last = [ends[0]], [], {}                    # joints; (from, to, direction, length); joint -> end
+class _Walk(NamedTuple):
+    """A wire table, walked from its source."""
+    spot: list[Point]                                         # the joints
+    pieces: list[tuple[int, int, Point, int]]                 # (from joint, to joint, direction, length)
+    last: list[int]                                           # the joints where an end is
+    sizes: int                                                # so many lengths are in the table, at its end
+
+
+def _step(p: Point, d: Point, size: int) -> Point:
+    return p[0] + d[0] * size, p[1] + d[1] * size
+
+
+def _walk(table: str, ends: list[Point]) -> _Walk | None:
+    """`ends` are the wire's hotpoints (y, x), the source first. None for a table that this cannot read."""
+    raw = bytes.fromhex(table)
+    spot, pieces, last = [ends[0]], [], []
     if len(ends) == 2:                                        # [n] [start] [n-2 turns] [n-2 lengths]: the last is not written
-        if len(raw) < 2 or raw[0] < 2:                        # one straight piece: it gets longer, or goes along whole
-            along = abs(ends[0][1 - axis] - ends[1][1 - axis]) <= 2
-            return (now, table) if along or now[0][axis] - ends[0][axis] == now[1][axis] - ends[1][axis] else None
         n, flat = raw[0], raw[1] in (2, 8)
         back = [raw[1] in (1, 2)] + [b == 1 for b in raw[2:n]]
         sizes = _lengths(raw[n:])
@@ -140,44 +143,84 @@ def stretch(table: str | None, ends: list[Point], axis: int, line: int, by: int,
             d = (0, -1 if back[i] else 1) if (i % 2 == 0) == flat else (-1 if back[i] else 1, 0)
             size = sizes[i] if i < n - 2 else abs(ends[1][0] - spot[-1][0]) + abs(ends[1][1] - spot[-1][1])
             pieces.append((i, i + 1, d, size))
-            spot.append(step(spot[-1], d, size))
-        head = raw[:n]
-    else:                                                     # a tree, read as wire_tree.walk reads it
-        read = wire_tree.parse(table or "")
-        if not read:
+            spot.append(_step(spot[-1], d, size))
+        return _Walk(spot, pieces, [n - 1], n - 2)
+    read = wire_tree.parse(table)                             # a tree, read as wire_tree.walk reads it
+    if not read:
+        return None
+    _, codes, sizes, mask, marks = read
+    first = wire_tree.starting(mask)
+    if sizes is None or first is None:
+        return None
+    j, d, stack = 0, first[0], [(0, first[1:])] if len(first) > 1 else []
+    for joint, code in enumerate(codes + [None]):
+        if joint >= len(sizes):
             return None
-        n, codes, sizes, mask, marks = read
-        first = wire_tree.starting(mask)
-        if sizes is None or first is None:
-            return None
-        j, d, stack = 0, first[0], [(0, first[1:])] if len(first) > 1 else []
-        for joint, code in enumerate(codes + [None]):
-            if joint >= len(sizes):
+        pieces.append((j, len(spot), d, sizes[joint]))
+        spot.append(_step(spot[j], d, sizes[joint]))
+        j = len(spot) - 1
+        if code is not None and joint in marks or code in (None, 3):
+            last.append(j)
+        if code == 3:
+            while stack and not stack[-1][1]:
+                stack.pop()
+            if not stack:
                 return None
-            pieces.append((j, len(spot), d, sizes[joint]))
-            spot.append(step(spot[j], d, sizes[joint]))
-            j = len(spot) - 1
-            if code is not None and joint in marks or code in (None, 3):
-                last[j] = None
-            if code == 3:
-                while stack and not stack[-1][1]:
-                    stack.pop()
-                if not stack:
-                    return None
-                j, dirs = stack[-1]
-                d = dirs.pop(0)
-            elif code in wire_tree.BRANCH:
-                dirs = wire_tree.leaving(code, d)
-                d = dirs.pop(0)
-                stack.append((j, dirs))
-            elif code in (0, 1):
-                d = ((1, 0) if code == 0 else (-1, 0)) if d[1] else ((0, 1) if code == 0 else (0, -1))
-            elif code not in (None, 2):
-                return None
-        if len(pieces) != len(sizes) or len(last) != len(ends) - 1:
+            j, dirs = stack[-1]
+            d = dirs.pop(0)
+        elif code in wire_tree.BRANCH:
+            dirs = wire_tree.leaving(code, d)
+            d = dirs.pop(0)
+            stack.append((j, dirs))
+        elif code in (0, 1):
+            d = ((1, 0) if code == 0 else (-1, 0)) if d[1] else ((0, 1) if code == 0 else (0, -1))
+        elif code not in (None, 2):
             return None
-        head = raw[:len(raw) - len(pack(sizes))]
-    for j in last if len(ends) > 2 else [len(spot) - 1]:     # which end each one is
+    return _Walk(spot, pieces, last, len(sizes)) if len(pieces) == len(sizes) and len(last) == len(ends) - 1 else None
+
+
+def joints(table: str, ends: list[Point]) -> list[int] | None:
+    """The numbers of LabVIEW's Joints[] for a wire that has this table and these hotpoints (y, x), the source first.
+    None when the table does not lead to them: LabVIEW draws such a wire anew."""
+    if len(bytes.fromhex(table)) < 2 or table.startswith(("00", "01")):
+        (y, x), (y2, x2) = ends[0], ends[-1]
+        if ends[0] == ends[-1]:                               # two things that touch
+            return [x, y, 1, 0, -1, -1, -1, -1]
+        if len(ends) != 2 or y != y2 and x != x2:
+            return None
+        way = (y2 > y) - (y2 < y), (x2 > x) - (x2 < x)
+        walk = _Walk([*ends], [(0, 1, way, 0)], [1], 0)
+    elif not (walk := _walk(table, ends)) or sorted(walk.spot[j] for j in walk.last) != sorted(ends[1:]):
+        return None
+    links = [[-1] * 4 for _ in walk.spot]                     # up, down, left, right
+    for a, b, d, _ in walk.pieces:
+        k = ((-1, 0), (1, 0), (0, -1), (0, 1)).index(d)
+        links[a][k], links[b][k ^ 1] = b, a
+    out = []
+    for j, ((y, x), to) in enumerate(zip(walk.spot, links)):
+        out += [x, y, int(not j or j in walk.last), min(sum(n >= 0 for n in to), 3), *to]
+    return out
+
+
+def stretch(table: str | None, ends: list[Point], axis: int, line: int, by: int, held: Container[int] = ()) -> tuple[list[Point], str | None] | None:
+    """A wire after a push: what is at or past `line` on `axis` (0 down, 1 right) moved on by `by`, so each piece that
+    crosses the line is that much longer. `ends` are the wire's old hotpoints (y, x), the source first. The ends
+    numbered in `held` stay where they are, and so does what the wire has level with them.
+    Returns (the ends, the table) as they are now, or None for a wire that it cannot lead to those ends."""
+    raw = bytes.fromhex(table or "")
+    moved = lambda i, k, v: v + by * (k == axis and v >= line and i not in held)
+    now: list[Point] = [(moved(i, 0, y), moved(i, 1, x)) for i, (y, x) in enumerate(ends)]
+    pack = lambda sizes: b"".join(bytes([v]) if v < 255 else bytes([255, v >> 8, v & 255]) for v in sizes)
+    if len(ends) == 2 and (len(raw) < 2 or raw[0] < 2):       # one straight piece: it gets longer, or goes along whole
+        along = abs(ends[0][1 - axis] - ends[1][1 - axis]) <= 2
+        return (now, table) if along or now[0][axis] - ends[0][axis] == now[1][axis] - ends[1][axis] else None
+    walk = _walk(table or "", ends)
+    if not walk:
+        return None
+    spot, pieces, _, sizes = walk
+    last: dict[int, int] = {}                                 # joint -> end
+    head = raw[:len(raw) - len(pack([p[3] for p in pieces[:sizes]]))]
+    for j in walk.last:                                       # which end each one is
         end = [i for i in range(1, len(ends)) if abs(spot[j][0] - ends[i][0]) + abs(spot[j][1] - ends[i][1]) <= 2 and i not in last.values()]
         if not end:
             return None
@@ -194,10 +237,10 @@ def stretch(table: str | None, ends: list[Point], axis: int, line: int, by: int,
         return None
     spot[0] = now[0]
     for (a, b, d, _), size in zip(pieces, out):
-        spot[b] = step(spot[a], d, size)
+        spot[b] = _step(spot[a], d, size)
     if any(abs(spot[j][0] - now[i][0]) + abs(spot[j][1] - now[i][1]) > 2 for j, i in last.items()):
         return None
-    return now, (head + pack(out[:len(sizes)])).hex().upper()
+    return now, (head + pack(out[:sizes])).hex().upper()
 
 
 def _lengths(raw):

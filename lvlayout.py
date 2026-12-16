@@ -31,15 +31,23 @@ class Scene:
     terminal: dict[str, int] = field(default_factory=dict)    # uid of a control -> uid of its terminal
     wires: list[Wire] = field(default_factory=list)
 
+    def uids(self) -> list[int]:
+        """Everything on the diagram that has a place."""
+        return [*(int(u) for e in self.root.iter() if (u := e.get("uid") or "").isdigit()), *self.terminal.values(), *(w.uid for w in self.wires)]
+
 
 def scene(vi: Path) -> Scene:
-    import vi2aixml
     with opened(vi) as f:
-        r = f.reader()
-        if r.b.bd is None:
-            raise Fail(f"{vi.name} has no block diagram")
-        bd = r.b.bd
-        s = Scene(r.read(), int(bd.find("root").get("uid")))
+        return scene_of(f.reader(), vi)
+
+
+def scene_of(r, vi: Path) -> Scene:
+    """The same for a VI that is open already, `r` is its Parts.reader()."""
+    import vi2aixml
+    bd = r.b.bd
+    if bd is None:
+        raise Fail(f"{vi.name} has no block diagram")
+    s = Scene(r.read(), int(bd.find("root").get("uid")))
     owner = {u: o for u, o in r.term_owner.items() if o is not vi2aixml.IGNORED}
     fp = {t.get("uid") for t in bd.iter("SL__arrayElement") if t.get("class") == "fPTerm"}
     s.terminal = {o[0].get("uid"): int(u) for u, o in owner.items() if u in fp}
@@ -79,9 +87,8 @@ def _name(e):
     return "Comment" if e.tag == "FreeLabel" else e.get("_name") or e.get("target") or e.tag
 
 
-def rooms(vi: Path, s: Scene, at: Geometry) -> Collection[Room]:
-    """`s` and `at` are the scene and LabVIEW's geometry of the VI."""
-    heap = lvdiagram.Heap.of(vi)
+def rooms(heap: lvdiagram.Heap, s: Scene, at: Geometry) -> Collection[Room]:
+    """`heap`, `s` and `at` are the diagram, the scene and LabVIEW's geometry of one VI."""
     names = {e.get("uid"): e for e in s.root.iter() if e.get("uid")}
     up = {c: e for e in s.root.iter() for c in e}
     holder = {d.get("uid"): e.get("uid") for e in heap.full.values() for d in e.findall("diagramList/*")}
@@ -208,10 +215,10 @@ def panel(s: Scene, at: Geometry) -> tuple[dict[str, tuple[int, int]], tuple[int
     return spots, (max([b[3] for b in boxes], default=0) + edge, max([b[2] for b in boxes], default=0) + edge)
 
 
-def outside(vi: Path, s: Scene) -> dict[str, tuple[str, bool]]:
+def outside(heap: lvdiagram.Heap, s: Scene) -> dict[str, tuple[str, bool]]:
     """The objects that are not, or not all, inside the box of the structure that holds them, so that the diagram cuts
-    them off. `s` is the scene of the VI. Returns uid -> (the sentence, nothing of it can be seen)."""
-    heap, out = lvdiagram.Heap.of(vi), {}
+    them off. `heap` and `s` are the diagram and the scene of one VI. Returns uid -> (the sentence, nothing of it can be seen)."""
+    out = {}
     holder = {d.get("uid"): e for e in heap.full.values() if e.find("bounds") is not None for d in e.findall("diagramList/*")}
     names = {e.get("uid"): _name(e) for e in s.root.iter() if e.get("uid")}
     for u, name in names.items():

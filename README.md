@@ -66,7 +66,8 @@ lists each change. [`lvfile.py`](lvfile.py) calls them, and takes a VI file apar
 [`lvedit.py`](lvedit.py) edits a VI with as small a change of its file as it can. [`lvkeep.py`](lvkeep.py) puts the old
 layout and look back after an edit from what [`lvold.py`](lvold.py) reads of the old VI, [`lvlayout.py`](lvlayout.py)
 moves objects and wires, [`lvdiagram.py`](lvdiagram.py) reads and writes where things sit on a diagram,
-[`lvwire.py`](lvwire.py) reads and builds the path of a wire, [`lvmerge.py`](lvmerge.py) compares and merges,
+[`lvplace.py`](lvplace.py) works out where LabVIEW draws each of them, with what [`bench/places.py`](bench/places.py)
+learned from LabVIEW, [`lvwire.py`](lvwire.py) reads and builds the path of a wire, [`lvmerge.py`](lvmerge.py) compares and merges,
 [`lvtext.py`](lvtext.py) is the text, in its full and its short form. [`lvrun.py`](lvrun.py) runs a VI,
 [`lvsee.py`](lvsee.py) pictures a piece of one, [`lvproject.py`](lvproject.py) finds VIs in a project, in LabVIEW's
 libraries and in git. [`lvsession.py`](lvsession.py) is the LabVIEW that the commands use, and [`lvswap.py`](lvswap.py)

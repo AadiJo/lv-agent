@@ -342,8 +342,7 @@ class Session:
     def layout(self, vi: Path, scene: lvlayout.Scene | None = None) -> tuple[lvlayout.Scene, lvdiagram.Geometry]:
         """What is on the diagram, and where LabVIEW draws each object and wire of it."""
         s = scene or lvlayout.scene(vi)
-        uids = [int(u) for u in lvtext.elements(s.root) if u.isdigit()]
-        return s, self.geometry(vi, [*uids, *s.terminal.values(), *(w.uid for w in s.wires)])
+        return s, self.geometry(vi, s.uids())
 
     def geometry(self, vi: Path, uids: list[int]) -> lvdiagram.Geometry:
         """Where LabVIEW draws each of these. An object that it does not have under that uid is at 0,0 and has no size."""

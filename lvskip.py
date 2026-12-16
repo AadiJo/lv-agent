@@ -174,16 +174,16 @@ def _phrases(content: bytes) -> bytes:
     return b"\n".join([r for r in set(runs) if len(r) > 2])
 
 
-def _blocks(d: bytes, panel_only: bool, at: int = 0) -> Iterator[tuple[bytes, bytes]]:
+def blocks(d: bytes, kinds: bytes | tuple[bytes, ...] = b"", at: int = 0) -> Iterator[tuple[bytes, bytes]]:
     """(kind, content) of each block of the LabVIEW file that starts at `at`, decompressed, with the blocks of the VIs
-    inside it."""
+    inside it. `kinds` is how the names of the wanted ones start."""
     info, info_size, data = struct.unpack_from(">III", d, at + 16)
     info += at
     yield b"", d[info:info + info_size]                 # the names of the blocks
     table = info + struct.unpack_from(">I", d, info + 44)[0]
     for i in range(struct.unpack_from(">I", d, table)[0] + 1):
         kind, last, where = struct.unpack_from(">4sII", d, table + 4 + 12 * i)
-        if panel_only and not kind.startswith(b"FPH"):
+        if not kind.startswith(kinds):
             continue
         for j in range(last + 1):
             begin = at + data + struct.unpack_from(">I", d, table + where + 20 * j + 12)[0]
@@ -196,7 +196,7 @@ def _blocks(d: bytes, panel_only: bool, at: int = 0) -> Iterator[tuple[bytes, by
             yield kind, block
             inner = block.find(b"RSRC\r\n")
             while inner >= 0:
-                yield from _blocks(block, panel_only, inner)
+                yield from blocks(block, kinds, inner)
                 inner = block.find(b"RSRC\r\n", inner + sum(struct.unpack_from(">II", block, inner + 16)))
 
 
@@ -205,13 +205,13 @@ def look(path: str, panel_only: bool) -> Seen:
     try:
         with open(path, "rb", buffering=0) as f:
             d = f.read()
-        blocks = list(_blocks(d, panel_only)) if d.startswith(b"RSRC\r\n") else [(b"", d)]
+        found = list(blocks(d, b"FPH" if panel_only else b"")) if d.startswith(b"RSRC\r\n") else [(b"", d)]
     except (OSError, ValueError, struct.error, zlib.error):
         return Seen(False)
-    panel = b"\0".join([b for kind, b in blocks if kind.startswith(b"FPH")])
-    rest = b"\0".join([path.translate(FOLD).encode("utf8", "replace"), *(b for kind, b in blocks if not kind.startswith(b"FPH"))])
+    panel = b"\0".join([b for kind, b in found if kind.startswith(b"FPH")])
+    rest = b"\0".join([path.translate(FOLD).encode("utf8", "replace"), *(b for kind, b in found if not kind.startswith(b"FPH"))])
     # not judged: a member of an .llb in LabVIEW's own compression, a newer form of path, characters written as numbers
-    if any(kind == b"CPRF" for kind, _ in blocks) or any(mark in part for part in (panel, rest) for mark in (b"PTH1", b"PTH2", b"&#x")):
+    if any(kind == b"CPRF" for kind, _ in found) or any(mark in part for part in (panel, rest) for mark in (b"PTH1", b"PTH2", b"&#x")):
         return Seen(False)
     links = set()
     if path.lower().endswith(".lvclass"):
