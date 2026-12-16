@@ -60,8 +60,9 @@ import lvfile  # noqa: E402  before the others: it sets the path to the engine
 import lvkeep  # noqa: E402
 import lvsession  # noqa: E402
 import lvtext  # noqa: E402
-from lvfile import CACHE, HERE, CannotRepack, Fail, drop, opened  # noqa: E402
+from lvfile import CACHE, HERE, CannotRepack, Fail, beside, drop, is_working_copy, opened, working_copy  # noqa: E402
 from lvsession import Session  # noqa: E402
+from lvswap import Replacement  # noqa: E402
 from lvtext import Compact, Full  # noqa: E402
 
 LABVIEW = Path(r"C:\Program Files\National Instruments")
@@ -407,21 +408,21 @@ def patch_comments(lv, vi, added, reworded, removed, out):
     return ", ".join(did), notes
 
 
-def _in_place(lv, v, edit, new, draft):
+def _in_place(lv, r, edit, new):
     """Make the draft from the VI with nothing but the changed constants and comments patched in. Returns (what was
     done, notes), or None when that cannot be done: the caller then rebuilds the diagram."""
     changed, *comments = edit
-    did, notes, with_comments = [], [], draft.with_name(f"{v.stem}.lv-draft3.vi")
+    did, notes = [], []
     if changed:
-        if not patch_constants(v, changed, new, draft):
+        if not patch_constants(r.vi, changed, new, r.draft):
             return None
         did.append(f"{len(changed)} constant(s) changed")
     if any(comments):
-        done = lv and patch_comments(lv, draft if changed else v, *comments, with_comments)
+        with_comments = r.trial()
+        done = lv and patch_comments(lv, r.draft if changed else r.vi, *comments, with_comments)
         if not done:
-            drop(draft)
             return None
-        os.replace(with_comments, draft)
+        r.take(with_comments)
         did, notes = did + [done[0]], done[1]
     return ", ".join(did) + " in place, layout kept", notes
 
@@ -455,50 +456,35 @@ def _relink(lv, wanted: Full, draft: Path):
             for (e, ctl, _), (failed, code, source) in zip(jobs, got) if failed], {e.get("uid") for e, _, _ in jobs}
 
 
-def _settle(lv, draft):
+def _settle(lv, r):
     """LabVIEW makes each call of a malleable VI (.vim) anew when it loads a diagram that was rebuilt, and gives it a
     uid of its own: the file and LabVIEW then know the call by different numbers, so lv layout finds no such object and
     LabVIEW's next save changes the text. Here LabVIEW saves the draft once, and the calls get the uids of the text
-    back, in the heap and in the link table that names them. Returns the file to go on with: the draft as it was when
-    that does not come out as the same code."""
-    saved = draft.with_name(draft.name.replace(".lv-draft", ".lv-draft2"))
-    shutil.copyfile(draft, saved)
+    back, in the heap and in the link table that names them. The draft stays as it was when that does not come out as
+    the same code."""
+    saved = r.trial()
     try:
         lv.arrange(saved, [])
-        a, b = (list(lvtext.parse(lvfile.read(f)).iter()) for f in (draft, saved))
+        a, b = (list(lvtext.parse(lvfile.read(f)).iter()) for f in (r.draft, saved))
         back = {y.get("uid"): x.get("uid") for x, y in zip(a, b) if x.get("uid") != y.get("uid")}
         if len(a) != len(b) or not back or not all((u or "").isdigit() for pair in back.items() for u in pair):
-            return draft
+            return
         with opened(saved) as f:
             objects = [e for e in f.diagram.iter() if e.get("uid")]
             if {e.get("uid") for e in objects} & set(back.values()):
-                return draft
+                return
             for e in objects:
                 e.set("uid", back.get(e.get("uid"), e.get("uid")))
             for link in f.main.iterfind(".//LIbd//Offset"):
                 if u := back.get(str(int(link.text, 16))):
                     link.text = f"0x{int(u):04X}"
             f.save()
-        if _code(saved) == _code(draft) and not lv.errors(saved):
-            drop(draft)
-            draft, saved = saved, draft
+        if _code(saved) == _code(r.draft) and not lv.errors(saved):
+            r.take(saved)
     except (Fail, ValueError, OSError):                       # the draft is good as it is, only its uids are not LabVIEW's
         if os.environ.get("LV_DEBUG"):
             import traceback
             traceback.print_exc()
-    finally:
-        drop(saved)
-    return draft
-
-
-def _leftovers(v):
-    """Clear away what a write of this VI left beside it when it was stopped halfway: its working copies, and the VI
-    itself put back when the stop came in the middle of the swap."""
-    old = v.with_name(f"{v.stem}.lv-old")
-    if old.exists() and not v.exists():
-        os.replace(old, v)
-    for end in ("lv-old", "lv-draft.vi", "lv-draft2.vi", "lv-draft3.vi", "lv-live.vi", "lv-pinned.vi"):
-        drop(v.with_name(f"{v.stem}.{end}"))
 
 
 def _lost(wanted: Full, draft: Path, relinked=()):
@@ -512,53 +498,78 @@ def _lost(wanted: Full, draft: Path, relinked=()):
     return [f"NOT in the file: {c}" for c in said[:10]] + ([f"... and {len(said) - 10} more"] if len(said) > 10 else [])
 
 
-def _callers(vi):
-    """VIs of the project (the folder with the .lvproj, else the VI's own) that name this one in their link table. A name
-    has its length before it there: without that, Next.vi would be a caller of t.vi."""
-    root = next((d for d in list(vi.parents)[:6] if any(d.glob("*.lvproj"))), vi.parent)
-    name = vi.name.encode("mbcs", "replace")
-    name = bytes([len(name)]) + name
-    return [f for f in root.rglob("*.vi") if f != vi and ".lv-draft" not in f.name and name in f.read_bytes()]
-
-
 def _is_global(vi):
     with opened(vi) as f:
         el = f.main.find("LVSR/Section/Instrument")
     return el is not None and el.get("Type") == "Global"
 
 
-def _swap(lv, draft, v):
-    """Put the draft in place. When that breaks a VI that calls this one, put the old file back."""
-    callers = [c for c in _callers(v) if lv.errors(c) is None]
-    found = lv.loaded([v], state=False)
-    reload = lambda: lv.reload(found)
-    lv.pin(draft, found)
-    old = v.with_name(f"{v.stem}.lv-old")
-    os.replace(v, old)
-    try:
-        os.replace(draft, v)
-        reload()
-        broken = {c.name: e for c in callers if (e := lv.errors(c))}
-        if broken:
-            raise Fail("it would break its callers, nothing written:\n  " + "\n  ".join(f"{n}: {'; '.join(e[:3])}" for n, e in broken.items()))
-    except BaseException:
-        os.replace(old, v)
-        reload()
-        raise
-    old.unlink()
-    return len(callers)
-
-
-def _put(lv, draft, v):
-    """Put a draft with the same code in place."""
-    found = lv.loaded([v], state=False) if lv else []
-    if found:
-        lv.pin(draft, found)
-    lvfile.new_size(draft)                                          # LabVIEW saved it: without this the next read of a second
-    os.replace(draft, v)                                      # change within 10 s shows the first one
-    if found:
-        lv.reload(found)
-        lv.compile(v)
+def _write(lv, x, v, opt):
+    """Write the text in the file x to the VI v and say what came of it."""
+    t = time.perf_counter()
+    with Replacement(v, lv) as r:
+        old = lvfile.read(v) if v.exists() else Full("")
+        have = set(re.findall(r'\buid="(\d+)"', old))
+        # near= and below= stay on the comments for now: those can go in without a rebuild
+        asked, wishes, there = _wishes(lvtext.from_compact(Compact(x.read_text(encoding="utf8")), v), have)
+        new, more, _ = _wishes(_numbered(asked), have, comments=True)
+        if pushy := [u for u, w in more.items() if w[2]]:
+            raise Fail(f'push= on comment {pushy[0]}: push is for code. A comment goes to a free spot beside its near=.')
+        wishes |= more
+        for u, (which, to, push) in wishes.items():
+            if to is not None and (not re.search(rf'\buid="{re.escape(to)}"', new) or to == u):
+                raise Fail(f'{which}="{to}" on element {u}: no element {to} in the text. Take the uid from lv read.')
+            if push not in (None, "right", "down"):
+                raise Fail(f'push="{push}" on element {u}: it is push="right" or push="down".')
+            if push == "right" and which == "below":
+                raise Fail(f'below="{to}" with push="right" on element {u}: near="{to}" push="right" puts it at the right of '
+                           f'#{to}, below="{to}" push="down" under it.')
+        stay = [f"near=, below= or push= on #{u} did nothing: it was on the diagram already and stays there. "
+                'lv layout "move UID X,Y" moves an old object.' for u in there]
+        how, swap, notes, done = "new", False, [], None
+        if v.exists():
+            edit = _only_comments(old, asked)
+            if edit and not any(edit):
+                print(f"{v.name}: no change", *stay, sep="\n  note: ")
+                return
+            if done := edit and _in_place(lv, r, edit, new):
+                how, notes = done
+            elif _is_global(v):
+                raise Fail("a global VI cannot be rebuilt, its users would lose their links. Change it in LabVIEW.")
+            else:
+                how, swap = "diagram rebuilt", True
+                if not lvtext.settings(new):
+                    new = _trailers(old, new)
+        if not done:
+            laid, notes = lvkeep.compose(new, r.draft, v, wishes, opt.get("--relayout")) if swap else lvfile.compose(new, r.draft)
+            unlinked, relinked = _relink(lv, new, r.draft)
+            if lv and swap and re.search(r'<Call\b[^>]*\btarget="[^"]*\.vim"', new):
+                _settle(lv, r)
+            notes += unlinked + _lost(new, r.draft, relinked)
+            how += f", {laid}" if swap else ""
+        state, clear = "NOT checked in LabVIEW", ""
+        if lv:
+            state = "LabVIEW accepts it"
+            if errors := lv.errors(r.draft):
+                before = (lv.errors(v) or []) if v.exists() else []
+                fresh = [e for e in errors if e not in before]
+                if fresh:
+                    raise Fail("LabVIEW says it is broken, nothing written:\n  " + "\n  ".join(fresh)
+                               + ("\n  (it was broken before too, these lines are new)" if before else ""))
+                state = "STILL BROKEN as before, no new errors: " + "; ".join(errors)
+            else:
+                lv.errors(r.draft)                    # a file with a bad object opens once, then no more: this raises
+            if how == "new":
+                _tidy(lv, r, "<?lvmcp window" in new)
+            if how == "new" or swap:                  # said when clean too, so that nobody lists the layout to see
+                over = _overlaps(lv, r.draft, v if swap else None)
+                cut, before = _outside(r.draft, v if swap else None)
+                over += cut
+                notes += over + before
+                clear = "" if over else ", no new overlaps" if swap else ", no overlaps"
+        if n := r.put(rebuilt=swap):
+            state += f", and so are its {n} caller(s)" if "accepts" in state else ""
+        print(f"{v.name}: {how}, {state}{clear} ({time.perf_counter() - t:.1f} s)", *notes, *stay, sep="\n  note: ")
 
 
 def cmd_write(paths, opt):
@@ -571,92 +582,20 @@ def cmd_write(paths, opt):
     bad = 0
     with contextlib.nullcontext() if opt.get("--no-check") else Session() as lv:
         for x, v in pairs:
-            t = time.perf_counter()
-            draft = v.with_name(f"{v.stem}.lv-draft.vi")
             try:
-                _leftovers(v)
-                old = lvfile.read(v) if v.exists() else Full("")
-                have = set(re.findall(r'\buid="(\d+)"', old))
-                # near= and below= stay on the comments for now: those can go in without a rebuild
-                asked, wishes, there = _wishes(lvtext.from_compact(Compact(x.read_text(encoding="utf8")), v), have)
-                new, more, _ = _wishes(_numbered(asked), have, comments=True)
-                if pushy := [u for u, w in more.items() if w[2]]:
-                    raise Fail(f'push= on comment {pushy[0]}: push is for code. A comment goes to a free spot beside its near=.')
-                wishes |= more
-                for u, (which, to, push) in wishes.items():
-                    if to is not None and (not re.search(rf'\buid="{re.escape(to)}"', new) or to == u):
-                        raise Fail(f'{which}="{to}" on element {u}: no element {to} in the text. Take the uid from lv read.')
-                    if push not in (None, "right", "down"):
-                        raise Fail(f'push="{push}" on element {u}: it is push="right" or push="down".')
-                    if push == "right" and which == "below":
-                        raise Fail(f'below="{to}" with push="right" on element {u}: near="{to}" push="right" puts it at the right of '
-                                   f'#{to}, below="{to}" push="down" under it.')
-                stay = [f"near=, below= or push= on #{u} did nothing: it was on the diagram already and stays there. "
-                        'lv layout "move UID X,Y" moves an old object.' for u in there]
-                how, swap, notes, done = "new", False, [], None
-                if v.exists():
-                    if lv:
-                        lv.busy(v)
-                    edit = _only_comments(old, asked)
-                    if edit and not any(edit):
-                        print(f"{v.name}: no change", *stay, sep="\n  note: ")
-                        continue
-                    if done := edit and _in_place(lv, v, edit, new, draft):
-                        how, notes = done
-                    elif _is_global(v):
-                        raise Fail("a global VI cannot be rebuilt, its users would lose their links. Change it in LabVIEW.")
-                    else:
-                        how, swap = "diagram rebuilt", True
-                        if not lvtext.settings(new):
-                            new = _trailers(old, new)
-                if not done:
-                    laid, notes = lvkeep.compose(new, draft, v, wishes, opt.get("--relayout")) if swap else lvfile.compose(new, draft)
-                    unlinked, relinked = _relink(lv, new, draft)
-                    if lv and swap and re.search(r'<Call\b[^>]*\btarget="[^"]*\.vim"', new):
-                        draft = _settle(lv, draft)
-                    notes += unlinked + _lost(new, draft, relinked)
-                    how += f", {laid}" if swap else ""
-                state, clear = "NOT checked in LabVIEW", ""
-                if lv:
-                    state = "LabVIEW accepts it"
-                    if errors := lv.errors(draft):
-                        before = (lv.errors(v) or []) if v.exists() else []
-                        fresh = [e for e in errors if e not in before]
-                        if fresh:
-                            raise Fail("LabVIEW says it is broken, nothing written:\n  " + "\n  ".join(fresh)
-                                       + ("\n  (it was broken before too, these lines are new)" if before else ""))
-                        state = "STILL BROKEN as before, no new errors: " + "; ".join(errors)
-                    else:
-                        lv.errors(draft)                      # a file with a bad object opens once, then no more: this raises
-                    if how == "new":
-                        draft = _tidy(lv, draft, "<?lvmcp window" in new)
-                    if how == "new" or swap:                  # said when clean too, so that nobody lists the layout to see
-                        over = _overlaps(lv, draft, v if swap else None)
-                        cut, before = _outside(draft, v if swap else None)
-                        over += cut
-                        notes += over + before
-                        clear = "" if over else ", no new overlaps" if swap else ", no overlaps"
-                if lv and swap:
-                    if n := _swap(lv, draft, v):
-                        state += f", and so are its {n} caller(s)" if "accepts" in state else ""
-                else:
-                    _put(lv, draft, v)
-                print(f"{v.name}: {how}, {state}{clear} ({time.perf_counter() - t:.1f} s)", *notes, *stay, sep="\n  note: ")
+                _write(lv, x, v, opt)
             except (Fail, ValueError, OSError, ET.ParseError) as e:
                 bad = 1
                 print(f"{v.name}: {e}")
-            finally:
-                drop(draft)
     return bad
 
 
-def _tidy(lv, draft, sized):
+def _tidy(lv, r, sized):
     """Lay out a new VI: the diagram with LabVIEW's Clean Up Diagram, which knows nothing of comments, so those that end up
-    on top of something move, and the front panel in columns, in a window of its size unless the text has one. Returns the
-    file to go on with, the draft as it was if LabVIEW changed more than the layout."""
+    on top of something move, and the front panel in columns, in a window of its size unless the text has one. The draft
+    stays as it was if LabVIEW changed more than the layout."""
     import lvlayout
-    tidy = draft.with_name(draft.name.replace(".lv-draft", ".lv-draft2"))
-    shutil.copyfile(draft, tidy)
+    tidy = r.trial()
     try:
         s = lvlayout.scene(tidy)
         lv.arrange(tidy, [("clean", {})] + [("move", {"uid": int(e.get("uid")), "to": [0, 0]}) for e in lvlayout.controls(s)])
@@ -667,16 +606,12 @@ def _tidy(lv, draft, sized):
             lv.arrange(tidy, [("move", {"uid": int(u), "to": [*to]}) for u, to in (moves | spots).items()])
         if spots and not sized:
             lv.panel_window(tidy, min(max(width, 320), 1400), min(max(height, 200), 800))
-        if _code(tidy) == _code(draft) and not lv.errors(tidy):
-            lvfile.new_size(tidy)
-            drop(draft)
-            return tidy
+        if _code(tidy) == _code(r.draft) and not lv.errors(tidy):
+            r.take(tidy)
     except Fail:                                              # the layout is a nicety, the code is not
         if os.environ.get("LV_DEBUG"):
             import traceback
             traceback.print_exc()
-    drop(tidy)
-    return draft
 
 
 def _overlaps(lv, vi, old=None):
@@ -794,49 +729,42 @@ def cmd_layout(args, opt):
         return
     s = lvlayout.scene(v)
     steps, through = _steps(s, ops)
-    draft = v.with_name(f"{v.stem}.lv-draft.vi")
-    with Session() as lv:
-        try:
-            lv.busy(v)
-            before = lv.errors(v)
-            shutil.copyfile(v, draft)
-            spaced = [w.uid for w in s.wires] if any(name == "space" for name, _ in steps) else []
-            old = lv.geometry(v, spaced) if spaced else {}
-            if steps:
-                lv.arrange(draft, steps)
-            want = {}
-            if through or spaced:
-                at = lv.geometry(draft, spaced or [w.uid for w, _ in through])
-                again = []
-                for u in {*spaced} - {w.uid for w, _ in through}:
-                    if bad := lvlayout.detour(old[u][4], at[u][4]):
-                        try:
-                            want[u] = lvlayout.table(*bad)
-                        except ValueError:
-                            again.append(("route", {"uid": u}))
-                if again:
-                    lv.arrange(draft, again)
-                for w, corners in through:
-                    lines = lvlayout.paths(at[w.uid][4])
+    with Session() as lv, Replacement(v, lv) as r:
+        before = lv.errors(v)
+        shutil.copyfile(v, r.draft)
+        spaced = [w.uid for w in s.wires] if any(name == "space" for name, _ in steps) else []
+        old = lv.geometry(v, spaced) if spaced else {}
+        if steps:
+            lv.arrange(r.draft, steps)
+        want = {}
+        if through or spaced:
+            at = lv.geometry(r.draft, spaced or [w.uid for w, _ in through])
+            again = []
+            for u in {*spaced} - {w.uid for w, _ in through}:
+                if bad := lvlayout.detour(old[u][4], at[u][4]):
                     try:
-                        want[w.uid] = lvlayout.table(lines[0][0], [l[-1] for l in lines], corners)
-                    except ValueError as e:
-                        raise Fail(f"route {w.name}: {e}. Nothing written.") from None
-            if want:
-                last, draft = draft, v.with_name(f"{v.stem}.lv-draft2.vi")  # a name that LabVIEW has not loaded
-                shutil.copyfile(last, draft)
-                drop(last)
-                lvlayout.set_tables(draft, want)
-            if _code(draft) != _code(v):
-                raise Fail("nothing written: LabVIEW updates the code of this older VI when it saves it. Save it in LabVIEW once, then try again")
-            if (after := lv.errors(draft)) and not before:
-                raise Fail("LabVIEW says it is broken, nothing written:\n  " + "\n  ".join(after))
-            if png := opt.get("-o"):
-                lv.see(draft, diagram=win(png))
-            out = [f"{x}. Make room with space, or move it back" for x in _outside(draft, v)[0]] + _overlaps(lv, draft)
-            _put(lv, draft, v)
-        finally:
-            drop(draft)
+                        want[u] = lvlayout.table(*bad)
+                    except ValueError:
+                        again.append(("route", {"uid": u}))
+            if again:
+                lv.arrange(r.draft, again)
+            for w, corners in through:
+                lines = lvlayout.paths(at[w.uid][4])
+                try:
+                    want[w.uid] = lvlayout.table(lines[0][0], [l[-1] for l in lines], corners)
+                except ValueError as e:
+                    raise Fail(f"route {w.name}: {e}. Nothing written.") from None
+        if want:
+            r.take(r.trial())
+            lvlayout.set_tables(r.draft, want)
+        if _code(r.draft) != _code(v):
+            raise Fail("nothing written: LabVIEW updates the code of this older VI when it saves it. Save it in LabVIEW once, then try again")
+        if (after := lv.errors(r.draft)) and not before:
+            raise Fail("LabVIEW says it is broken, nothing written:\n  " + "\n  ".join(after))
+        if png := opt.get("-o"):
+            lv.see(r.draft, diagram=win(png))
+        out = [f"{x}. Make room with space, or move it back" for x in _outside(r.draft, v)[0]] + _overlaps(lv, r.draft)
+        r.put()
     print(f"{v.name}: {len(ops)} layout change(s), same code" + (f", {win(opt['-o'])}" if opt.get("-o") else ""))
     for note in out:
         print("note:", note)
@@ -845,7 +773,7 @@ def cmd_layout(args, opt):
 def _vis(paths):
     for p in map(win, paths):
         if p.is_dir():
-            yield from sorted(p.rglob("*.vi"))
+            yield from sorted(f for f in p.rglob("*.vi") if not is_working_copy(f))
         elif p.exists():
             yield p
         else:
@@ -931,7 +859,7 @@ def cmd_run(args, opt):
             raise Fail("broken, not run:\n  " + "\n  ".join(e))
         try:
             if probes:  # a copy with the taps runs instead, next to the original so that its subVIs are found
-                target = vi.with_name(f"{vi.stem}.lv-probe.vi")
+                target = beside(vi, "probe")
                 log.unlink(missing_ok=True)
                 shutil.copyfile(lvsession.helper_vi("tap", LOG=str(log).replace("\\", r"\5C").replace(":", r"\3A")), tap)
                 lvfile.compose(tapped, target)
@@ -1007,22 +935,17 @@ def _see_piece(vi, uids, marks, to):
     there are none) and draw a red box by hand around each of `marks`, see _sketch."""
     import lvlayout
     from PIL import Image, ImageOps
-    copy = vi.with_name(f"{vi.stem}.lv-see.vi")
-    try:
-        shutil.copyfile(vi, copy)
+    with working_copy(vi, "see") as copy:
         found, hidden, drawn, unseen, wires, unprinted = lvlayout.show(copy, list(dict.fromkeys([*uids, *marks])))
         if unprinted:
             print(f"note: LabVIEW leaves these comments out of a printed picture: {', '.join('#' + u for u in unprinted)}. lv read shows their words.")
         if not found:
             print("no picture: nothing that was asked for can be shown")
             return 1
-        lvfile.new_size(copy)
         with Session() as lv:
             lv.see(copy, diagram=to)
             joints = [a[4] for a in lv.geometry(copy, wires).values()] if wires else []
             lv.release()
-    finally:
-        drop(copy)
     # the picture starts where the first object or wire does, a wire is drawn with 3 px around it. Comments that
     # LabVIEW does not print take room in the picture of one VI and none in another: the picture's size tells which
     rim = 10 if marks else 0                                  # room for the box around an object at the edge
@@ -1215,7 +1138,7 @@ def cmd_grep(args, opt):
         if not p.exists():
             raise Fail(f"no such file: {p}")
         files += [p] if p.is_file() else sorted(f for f in p.rglob("*") if f.suffix.lower() in (".vi", ".ctl")
-                                                 and ".lv-" not in f.name and ".git" not in f.parts)
+                                                 and not is_working_copy(f) and ".git" not in f.parts)
     texts = _texts(files)
     shown, hits, lines = 0, 0, 0
     for f in files:
@@ -1268,7 +1191,7 @@ def _versions(*names):
             got = subprocess.run(["git", "-C", str(home), "cat-file", "--filters", f"{rev}:./{path.relative_to(home).as_posix()}"], capture_output=True)
             if got.returncode:
                 raise Fail(f"{n}: {got.stderr.decode(errors='replace').strip()}")
-            made.append(home / f"{path.stem}.lv-git{len(made)}{path.suffix}")
+            made.append(beside(home / path.name, f"git{len(made)}").with_suffix(path.suffix))
             made[-1].write_bytes(got.stdout)
             out.append(made[-1])
         yield out
@@ -1306,12 +1229,9 @@ def cmd_merge(args, opt):
         text, clashes = lvmerge.merge(b, o, t)
         text = Full(text.replace(f'_name="{html.escape(ours.name, quote=False)}"', f'_name="{html.escape(v.name, quote=False)}"', 1))  # ours may be a copy out of git
         if whole or v != here:
-            draft = v.with_name(f"{v.stem}.lv-draft.vi")
-            shutil.copyfile(whole or ours, draft)
-            with Session() as lv:
-                if v.exists():
-                    lv.busy(v)
-                _put(lv, draft, v)
+            with Session() as lv, Replacement(v, lv) as r:
+                shutil.copyfile(whole or ours, r.draft)
+                r.put()
         if whole:
             print(f"{v.name}: only {'ours' if whole == ours else 'theirs'} changed the code or the panel, that file is taken as it is")
             return 0

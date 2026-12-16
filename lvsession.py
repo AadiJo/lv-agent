@@ -5,7 +5,6 @@ ActiveX references stay in this module. They live on the thread that made them, 
 long as one is left: see Session.release().
 """
 import contextlib
-import copy
 import hashlib
 import html
 import json
@@ -26,7 +25,7 @@ from typing import Any, NamedTuple
 import lvfile
 import lvlayout
 import lvtext
-from lvfile import CACHE, HERE, CannotRepack, Fail, drop, opened
+from lvfile import CACHE, HERE, Fail, working_copy
 from lvtext import Compact
 
 
@@ -374,19 +373,16 @@ class Session:
     def _moved(self, loaded: Loaded) -> bool:
         """Is an object or wire of the copy in memory elsewhere than in its file? LabVIEW does not count a move by a
         script as an edit, so this looks for itself."""
-        vi = loaded.vi
-        saved = vi.with_name(f"{vi.stem}.lv-saved.vi")
-        try:
-            shutil.copyfile(vi, saved)
-            _, at = self.layout(saved)
-            return self._geometry(vi, list(at), loaded.place) != at
-        finally:
-            self.release()
-            drop(saved)
+        with working_copy(loaded.vi, "saved") as saved:
+            try:
+                _, at = self.layout(saved)
+                return self._geometry(loaded.vi, list(at), loaded.place) != at
+            finally:
+                self.release()
 
     def reload(self, found: list[Loaded]) -> None:
-        """Make LabVIEW read these copies from disk again. A reload puts the windows where the file says: `pin` makes
-        the file say where they are, and what still moved is put back here."""
+        """Make LabVIEW read these copies from disk again. A reload puts the windows where the file says:
+        lvswap makes it say where they are, and what still moved is put back here."""
         window, scroll = helper_vi("window"), helper_vi("scroll")
 
         def go(app):
@@ -401,27 +397,17 @@ class Session:
                         raise Fail(f"LabVIEW did not reload {v.name}: {_why(e)}") from None
         self._call(go)
 
-    def pin(self, draft: Path, found: list[Loaded]) -> None:
-        """Give a draft the window place, size and scroll position of the copy that the user has open, so that the
-        reload moves nothing on the screen. LabVIEW writes these into a copy of what it has in memory, and the draft
-        takes them from there. A draft that cannot take them stays as it is."""
-        live, pinned = (draft.with_name(f"{draft.stem.removesuffix('.lv-draft')}.lv-{n}.vi") for n in ("live", "pinned"))
-
-        def save(app):
+    def save_shown(self, found: list[Loaded], to: Path) -> bool:
+        """Write what LabVIEW has in memory of the one of these with a window on the screen to another file. The VI keeps
+        its file and its state. False when none has a window."""
+        def go(app):
             for _, _, ref, _ in found:
                 if _shown(ref):
                     ref._FlagAsMethod("SaveInstrument")
-                    ref.SaveInstrument(str(live), True, False)  # a copy: the VI in memory keeps its file and its state
+                    ref.SaveInstrument(str(to), True, False)  # a copy
                     return True
-        try:
-            if self._call(save) and _windows_from(live, draft, pinned) and self.errors(pinned) == self.errors(draft):
-                os.replace(pinned, draft)
-        except Exception:
-            pass
-        finally:
-            self.release()
-            drop(live)
-            drop(pinned)
+            return False
+        return self._call(go)
 
 
 def helper_vi(name: str, **places: str) -> Path:
@@ -451,36 +437,6 @@ def _shown(ref):
     with contextlib.suppress(Exception):  # a VI without a window has no handles to give
         return [h for h in (ref._FPWinOSWindow, ref._BDWinOSWindow) if h and ctypes.windll.user32.IsWindowVisible(ctypes.c_void_p(h))]
     return []
-
-
-def _windows_from(live, draft, to):
-    """Write `draft` to `to` with what `live` says of its windows: where the panel and the diagram are on the screen,
-    their size, how far they are scrolled, the scroll bars. False when the file cannot be written."""
-
-    def take(ours, theirs, tags, before):
-        for tag in tags:
-            x, y = ours.find(tag), theirs.find(tag)
-            if x is not None and y is not None:
-                x.text = y.text
-            elif y is not None:
-                ours.insert(list(ours).index(ours.find(before)), copy.deepcopy(y))
-            elif x is not None:
-                ours.remove(x)
-    with opened(draft) as new, opened(live) as shown:
-        for ours, theirs in ((new.diagram, shown.diagram), (new.panel, shown.panel)):
-            take(ours, theirs, ("winFlags", "pBounds", "origin"), "instrStyle")
-            p, q = (r.find("root/paneHierarchy") for r in (ours, theirs))
-            if p is not None and q is not None and p.get("class") == q.get("class") == "pane":
-                take(p, q, ("bounds", "paneFlags", "origin"), "docBounds")
-                was = {e.findtext("partID"): e for e in q.find("partsList")}
-                for e in p.find("partsList"):  # the content and the scroll bars, which follow the size of the window
-                    if e.findtext("partID") in ("28", "38", "39", "44") and (w := was.get(e.findtext("partID"))) is not None:
-                        take(e, w, ("objFlags", "bounds"), "partID")
-        try:
-            new.save(to)
-        except CannotRepack:
-            return False
-    return True
 
 
 @contextlib.contextmanager

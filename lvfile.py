@@ -12,6 +12,7 @@ import contextlib
 import io
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -111,6 +112,28 @@ def new_size(vi: Path) -> None:
     What this module writes has it. A file that LabVIEW saved or that was copied needs it before LabVIEW loads it."""
     with vi.open("ab") as f:
         f.write(bytes((int(time.time() * 10) - f.tell()) % 1024))
+
+
+def beside(vi: Path, what: str) -> Path:
+    """The name of a working copy of the VI. It lies next to the VI, so that LabVIEW finds its subVIs the same way."""
+    return vi.with_name(f"{vi.stem}.lv-{what}.vi")
+
+
+def is_working_copy(f: Path) -> bool:
+    """Is this one of our own files, that a search through the user's code passes over?"""
+    return ".lv-" in f.name
+
+
+@contextlib.contextmanager
+def working_copy(vi: Path, what: str) -> Iterator[Path]:
+    """A copy of the VI to load in LabVIEW or to change, gone at the end. Session.release() first, if LabVIEW had it."""
+    to = beside(vi, what)
+    try:
+        shutil.copyfile(vi, to)
+        new_size(to)
+        yield to
+    finally:
+        drop(to)
 
 
 def drop(f: Path) -> None:
