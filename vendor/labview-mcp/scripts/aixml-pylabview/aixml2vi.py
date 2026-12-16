@@ -3041,7 +3041,7 @@ class Parts:
                         any(c.tag == "TypeDesc" and c.get("TypeID") is not None for c in n):
                     raise Unsupported("part %s carries its donor's type ids inside a typedef - run "
                                       "repair_nested_types.py on %s" % (key, self.d))
-        heap = copy.deepcopy(list(root.find("heap"))[0])
+        heap = root.find("heap")[0]
         images = {int(i.get("index")): i.text for i in root.find("images")} if root.find("images") is not None else {}
         if images:
             heap.set("_images", json.dumps(images))   # carried to instantiate(), removed there

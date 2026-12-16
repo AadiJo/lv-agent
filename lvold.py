@@ -130,8 +130,11 @@ class Old:
         return images, piccs, {int(s.get("Index")): ET.tostring(s, encoding="unicode") for s in main.iterfind("STR/Section")}
 
     def part(self, p):
-        """A copy of object p with the pictures and texts that it names in other sections of the file."""
-        heap = copy.deepcopy(p)
+        """Object p with the pictures and texts that it names in other sections of the file. What is inside it is still
+        the old VI's: lvkeep.Keep.own copies it for the new one."""
+        heap = ET.Element(p.tag, p.attrib)
+        heap.text = p.text
+        heap.extend(p)
         names = harvest_parts.image_ids(p), harvest_parts.picc_ids(p), harvest_parts.variant_ids(p)
         for k, there, ids in zip(("_images", "_piccs", "_strs"), self.sections, names):
             if got := {i: there[i] for i in there if i in ids}:
@@ -155,7 +158,7 @@ class Old:
                         t, l = rect(p)[:2]
                         walk(p.find("partsList"), y + t, x + l)
                 elif p.get("class") in (*DRAWN, "label") and p.find("partID") is None:
-                    d = self.part(p)
+                    d = self.part(copy.deepcopy(p))
                     t, l, h, w = rect(d)
                     put(d, (t + y, l + x, h + y, w + x))
                     out.append((None, d))
