@@ -24,6 +24,8 @@ import sys
 import zlib
 import xml.etree.ElementTree as ET
 
+import viread
+
 # scripts\aixml-pylabview since 2026-10-12 (experiments\aixml-without-grpc before), so REPO is the
 # source checkout - or, shipped, the folder holding the exe, scripts\, docs\ and pylabview\
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -246,8 +248,9 @@ def _failure_text(out, limit):
     return (errs[-1] + " | " + text) if errs else text
 
 
-# lv-agent patch: bundles are kept on disk. What pylabview makes of a VI depends on the VI's bytes, its file name and
-# pylabview itself, and a compose or a read meets the same VIs again and again.
+# lv-agent patch: the files of a bundle stay in memory, see Taken. The native reader (viread.py) makes them. A VI that it
+# cannot read goes to pylabview, and what pylabview makes of it is kept on disk: that depends on the VI's bytes, its file
+# name and pylabview itself, and a compose or a read meets the same VIs again and again.
 KEEP_MB = 300
 
 
@@ -274,8 +277,7 @@ def _drop_old_bundles(folder):
                 os.remove(path)
 
 
-def _keep_bundle(kept, out_dir):
-    files = {name: open(os.path.join(out_dir, name), "rb").read() for name in os.listdir(out_dir)}
+def _keep_bundle(kept, files):
     head = json.dumps([(name, len(data)) for name, data in files.items()]).encode()
     os.makedirs(os.path.dirname(kept), exist_ok=True)
     part = "%s.%d" % (kept, os.getpid())
@@ -285,41 +287,91 @@ def _keep_bundle(kept, out_dir):
     _drop_old_bundles(os.path.dirname(kept))
 
 
-def _take_bundle(kept, out_dir):
-    """Write the kept bundle out. False when there is none."""
+def _take_bundle(kept):
+    """The files of the kept bundle, None when there is none."""
     try:
         with open(kept, "rb") as f:
             head, data = zlib.decompress(f.read()).split(b"\n", 1)
     except (OSError, ValueError, zlib.error):
-        return False
-    at = 0
+        return None
+    files, at = {}, 0
     for name, size in json.loads(head):
-        with open(os.path.join(out_dir, name), "wb") as f:
-            f.write(data[at:at + size])
+        files[name] = data[at:at + size]
         at += size
     with contextlib.suppress(OSError):
         os.utime(kept)
-    return True
+    return files
+
+
+class Taken(str):
+    """The path of a bundle's main XML, as extract() returns it, with the files of the bundle in memory."""
+    files: dict  # file name -> its bytes or a viread.Icon
+
+    @classmethod
+    def at(cls, main_xml, files):
+        taken = cls(main_xml)
+        taken.files = files
+        return taken
+
+    def write(self, binaries_only=False):
+        """Put the files in the bundle's folder. `binaries_only`: not the XML files and not the icons."""
+        folder = os.path.dirname(self)
+        for name, data in self.files.items():
+            if not binaries_only or not (name.endswith(".xml") or isinstance(data, viread.Icon)):
+                with open(os.path.join(folder, name), "wb") as f:
+                    f.write(data.png() if isinstance(data, viread.Icon) else data)
+
+
+def bundle_file(main_xml, name):
+    """The bytes of one file of a bundle, from memory or, when main_xml is an ordinary path, from its folder."""
+    if isinstance(main_xml, Taken):
+        if name not in main_xml.files:
+            raise FileNotFoundError(name)
+        return main_xml.files[name]
+    with open(os.path.join(os.path.dirname(main_xml), name), "rb") as f:
+        return f.read()
+
+
+_IN_MEMORY = False
+
+
+@contextlib.contextmanager
+def in_memory():
+    """Meanwhile extract() does not write the files it has in memory. For work that takes bundles only through Bundle and
+    bundle_file(), not from the folder."""
+    global _IN_MEMORY
+    before, _IN_MEMORY = _IN_MEMORY, True
+    try:
+        yield
+    finally:
+        _IN_MEMORY = before
 
 
 def extract(vi_path, out_dir, timeout=120):
-    """VI -> bundle. Returns the main xml path."""
+    """VI -> bundle in out_dir, see in_memory() for one that is not written there. Returns the main xml path."""
     os.makedirs(out_dir, exist_ok=True)
-    base = os.path.splitext(os.path.basename(vi_path))[0]
-    main = os.path.join(out_dir, base + ".xml")
-    kept = None
-    if os.path.isfile(vi_path) and not os.listdir(out_dir):
-        folder, stamp = _kept_bundles()
+    name = os.path.basename(vi_path)
+    main = os.path.join(out_dir, os.path.splitext(name)[0] + ".xml")
+    files = kept = None
+    if os.path.isfile(vi_path):
         with open(vi_path, "rb") as f:
-            kept = os.path.join(folder, hashlib.sha1(b"\0".join([stamp, os.path.basename(vi_path).encode("utf-8", "replace"), f.read()])).hexdigest())
-        if _take_bundle(kept, out_dir):
-            return main
+            data = f.read()
+        files = viread.read(data, os.path.splitext(name)[0])
+        if files is None and not os.listdir(out_dir):
+            folder, stamp = _kept_bundles()
+            kept = os.path.join(folder, hashlib.sha1(b"\0".join([stamp, name.encode("utf-8", "replace"), data])).hexdigest())
+            files = _take_bundle(kept)
+    if files is not None:
+        taken = Taken.at(main, files)
+        if not _IN_MEMORY:
+            taken.write()
+        return taken
     code, out = run_pylabview(["-x", "-i", vi_path, "-m", main], timeout=timeout)
     if code != 0 or not os.path.exists(main):
         raise RuntimeError("extract failed for %s: %s" % (vi_path, _failure_text(out, 2000)))
     if kept:
         with contextlib.suppress(OSError):
-            _keep_bundle(kept, out_dir)
+            _keep_bundle(kept, {name: bundle_file(main, name) for name in os.listdir(out_dir)})
     return main
 
 
@@ -347,8 +399,7 @@ class Bundle:
 
     def __init__(self, main_xml, collections=True):
         self.main_xml = main_xml
-        self.dir = os.path.dirname(main_xml)
-        self.main = ET.parse(main_xml).getroot()
+        self.main = ET.XML(bundle_file(main_xml, os.path.basename(main_xml)))
         self.fp = self._heap("FPHb")
         self.bd = self._heap("BDHb")
         vctp = self.main.find("VCTP/Section")
@@ -379,6 +430,15 @@ class Bundle:
         dthp = self.main.find("DTHP/Section/TypeDescSlice")
         self.index_shift = int(dthp.get("IndexShift")) if dthp is not None else 0
 
+    @functools.cached_property
+    def dir(self):
+        """The folder with the files of the bundle. Of one that is in memory, the sections that are binary files go there at
+        the first use: the trees are here, and no reader wants the icons. A folder that is gone stays gone."""
+        folder = os.path.dirname(self.main_xml)
+        if isinstance(self.main_xml, Taken) and os.path.isdir(folder):
+            self.main_xml.write(binaries_only=True)
+        return folder
+
     def _collections(self):
         """SET and MAP types (0x73, 0x74), which pylabview keeps raw (patch ref-family-non-refnum-raw):
         their bytes are the element's index into this flat list - a map a count and then the key's
@@ -391,7 +451,7 @@ class Bundle:
             if kind is None or not td.get("File"):
                 continue
             try:
-                b = open(os.path.join(self.dir, td.get("File")), "rb").read()
+                b = bundle_file(self.main_xml, td.get("File"))
             except OSError:
                 continue
             if kind == "Set" and len(b) >= 2:
@@ -420,7 +480,7 @@ class Bundle:
             if td.get("Type") != "Refnum" or td.get("Format") != "bin" or not td.get("File"):
                 continue
             try:
-                b = open(os.path.join(self.dir, td.get("File")), "rb").read()
+                b = bundle_file(self.main_xml, td.get("File"))
             except OSError:
                 continue
             if len(b) < 2:
@@ -443,7 +503,7 @@ class Bundle:
         sec = self.main.find(block + "/Section")
         if sec is None or sec.get("File") is None:
             return None
-        return ET.parse(os.path.join(self.dir, sec.get("File"))).getroot()
+        return ET.XML(bundle_file(self.main_xml, sec.get("File")))
 
     def flat_of_heap(self, heap_tid):
         return self.toplevel[self.index_shift + heap_tid - 1]

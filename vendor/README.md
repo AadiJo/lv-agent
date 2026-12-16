@@ -33,12 +33,19 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
 21. `resolve.py` keeps its index of LabVIEW's folders in `%LOCALAPPDATA%\lv-agent\install.json`, good until a folder in it changes.
 22. `lvheap.extract` keeps what pylabview made of a VI in `%LOCALAPPDATA%\lv-agent\bundles`, 300 MB at most, found by the VI's
     bytes, its file name and the version of pylabview: the next read, layout or compose of the same VI does not parse it again.
+    Since 28 only for the VIs that the native reader leaves to pylabview.
 23. `worker.py` loads `traceback` only when it has to show one.
 24. `aixml2vi.py` splits a large table in one step where nothing in it is nested or quoted, and packs each value of it once.
 25. The composer lists the folder of its 4700 parts once per process and reads each part once.
 26. `pylabview/readRSRC.py` no longer puts the current folder first on the import path. It runs inside lv's process.
 27. `aixml2vi.build()` composes one file and returns the report. It was the second half of `main()`. `Composer` takes `keep`
     and `reserved` as arguments, before they were set on the class.
+28. `viread.py` and `native/` are new. `native/viread.dll` makes of a VI's bytes the same files as `pylabview -x`, in memory,
+    without pylabview. It leaves a VI with anything that it does not know to pylabview: files of LabVIEW 2019 and before, and
+    constructs that no VI of the corpus of `bench/` has. `lvheap.extract` asks it first and returns a `Taken`, the path of the
+    main XML with the files in memory. `lvheap.Bundle` reads from that, and inside `lvheap.in_memory()` nothing is written to
+    the folder before somebody needs it. `native/build.ps1` builds the DLL with gcc and writes `viread_tables.h` from
+    pylabview's own enums, so run it again after a change of pylabview's read side.
 
 The changes to pylabview, 18, 20 and 26, are entries in `tools/pylabview/patches/patches.json`, which `provision.ps1` applies when it
 builds the runtime again. `bench/patches.py` checks that the runtime here has those patches and nothing else.

@@ -62,7 +62,7 @@ def read(vi: Path) -> Full:
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "o.xml"
         so, se = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(so), contextlib.redirect_stderr(se):
+        with lvheap.in_memory(), contextlib.redirect_stdout(so), contextlib.redirect_stderr(se):
             try:
                 import vi2aixml
                 code = vi2aixml.main([str(vi), str(out)])
@@ -81,7 +81,8 @@ def read_type(ctl: Path) -> str:
     import vi2aixml
     if not ctl.is_file():
         raise Fail(f"no such file: {ctl}")
-    tree, _, why = vi2aixml._ctl_typedef(str(ctl))
+    with lvheap.in_memory():
+        tree, _, why = vi2aixml._ctl_typedef(str(ctl))
     if tree is None or not (kind := vi2aixml.aixml_type(tree)):
         raise Fail(f"cannot read {ctl.name}: {why or 'it is a custom control and no type definition, it gives its users no type'}")
     return kind
@@ -149,12 +150,16 @@ class Parts:
     """A VI taken apart, see opened(). Change the trees in place, then save()."""
 
     def __init__(self, vi: Path, main: str):
-        self._vi, self._main = vi, main
+        self._vi, self._main, self._name = vi, main, Path(main).name[:-4]
         self._trees: dict[str, ET.ElementTree] = {}
+        self._written = False
+
+    def _file(self, part: str) -> bytes:
+        return lvheap.bundle_file(self._main, self._name + part)
 
     def _root(self, part: str) -> ET.Element:
         if part not in self._trees:
-            self._trees[part] = ET.parse(self._main[:-4] + part)
+            self._trees[part] = ET.ElementTree(ET.fromstring(self._file(part)))
         return self._trees[part].getroot()
 
     @property
@@ -174,26 +179,31 @@ class Parts:
 
     @property
     def folder(self) -> Path:
-        """Where the sections lie that are files of their own."""
+        """Where the sections lie that are files of their own. They go there at the first use."""
+        if isinstance(self._main, lvheap.Taken) and not self._written:
+            self._main.write()
+            self._written = True
         return Path(self._main).parent
 
     def reader(self):
         """The engine's reader of this VI, a vi2aixml.Reader. Its trees are its own and are for reading only: it rewrites
         the types, and pylabview cannot write those back."""
         import vi2aixml
-        return vi2aixml.Reader(self._main, vi_path=str(self._vi))
+        with lvheap.in_memory():
+            return vi2aixml.Reader(self._main, vi_path=str(self._vi))
 
     def last_uid(self) -> int:
         """The highest uid on the diagram and the panel. New objects count on from there."""
         return max(int(u) for part in ("_BDHb.xml", "_FPHb.xml")
-                   for u in re.findall(r'\buid="(\d+)"', Path(self._main[:-4] + part).read_text(encoding="utf8", errors="replace")))
+                   for u in re.findall(rb'\buid="(\d+)"', self._file(part)))
 
     def save(self, to: Path | None = None) -> None:
         """Put the VI together again, with the trees as they are now, in its own place or as another file. When pylabview
         cannot do that it raises CannotRepack and leaves the file there as it was."""
         to = to or self._vi
+        folder = self.folder
         for part, tree in self._trees.items():
-            tree.write(self._main[:-4] + part, encoding="utf-8", xml_declaration=True)
+            tree.write(folder / (self._name + part), encoding="utf-8", xml_declaration=True)
         new = to.with_name(to.name + ".part~")
         try:
             lvheap.rebuild(self._main, str(new))
@@ -210,7 +220,8 @@ def opened(vi: Path) -> Iterator[Parts]:
     """Take a VI or a .ctl apart for as long as the `with` lasts."""
     with tempfile.TemporaryDirectory() as tmp:
         try:
-            main = lvheap.extract(str(vi), tmp)
+            with lvheap.in_memory():
+                main = lvheap.extract(str(vi), tmp)
         except RuntimeError as e:
             raise Fail(f"cannot read {vi.name}: {str(e)[-600:]}") from None
         yield Parts(vi, main)
