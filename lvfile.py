@@ -93,7 +93,7 @@ def compose(text: Full, vi: Path, keep=None) -> tuple[str, list[str]]:
     Returns (how it was laid out, what the composer had to leave out). Raises Unsupported when the text is at fault."""
     import aixml2vi
     try:
-        with contextlib.redirect_stderr(io.StringIO()):
+        with lvheap.in_memory(), contextlib.redirect_stderr(io.StringIO()):
             report = aixml2vi.build(text.encode("utf8"), str(vi), keep=keep, reserved=frozenset(int(u) for u in re.findall(r'\buid="(\d+)"', text)))
     except aixml2vi.Unsupported as e:
         raise Unsupported(f"cannot compose: UNSUPPORTED: {e}") from None
