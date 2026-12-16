@@ -1,9 +1,9 @@
 # Speed of lv, 15 December 2026
 
-Before is 6437e5e, after is 7c90ab6. Windows 11, LabVIEW 2026 64-bit open all the time. `bench.py` made the numbers and compared
-the results: 28 of 28 commands and 1354 of 1354 VIs give the same output, files and pictures.
+Before is 6437e5e, after is 7c90ab6. Windows 11, LabVIEW 2026 64-bit, open unless the heading says closed. `bench.py` made the numbers
+and compared the results: 28 of 28 commands and 1354 of 1354 VIs give the same output, files and pictures.
 
-## Commands
+## Commands with LabVIEW open
 
 Seconds, median of 3, one process per command. "First" has nothing kept of the VIs, "again" has read them before. `big` is NI's
 example Display Continuous Probability Distributions, the others use `examples/scale.xml`.
@@ -40,6 +40,41 @@ example Display Continuous Probability Distributions, the others use `examples/s
 | big: write in place | 9.90 | 5.45 | 3.60 | 2.7 |
 
 `bench.py cli DIR OUT.json [--first]`
+
+## Commands with LabVIEW closed
+
+Seconds. Each command starts a LabVIEW of its own and quits it at the end. The other commands (read, grep, find, diff) do not use
+LabVIEW, so the table above holds for them.
+
+| | before | range | after, again | range |
+|---|---:|---:|---:|---:|
+| write new | 13.7 | 11.8 to 15.4 | 10.7 | 9.2 to 12.2 |
+| write in place | 9.6 | 9.2 to 9.9 | 10.0 | 7.0 to 12.9 |
+| write rebuild | 15.2 | 13.2 to 17.3 | 16.3 | 13.7 to 18.6 |
+| check | 10.6 | 9.3 to 11.6 | 11.0 | 9.9 to 12.9 |
+| run | 13.4 | 11.3 to 17.1 | 7.0 | 6.9 to 7.0 |
+| run --probe | 11.6 | 11.3 to 11.9 | 10.2 | 8.7 to 11.7 |
+| run --png | 11.0 | 9.3 to 14.1 | 12.7 | 9.2 to 17.2 |
+| see panel | 11.0 | 9.2 to 12.8 | 9.9 | 9.3 to 10.4 |
+| see --diagram | 10.5 | 10.1 to 11.1 | 12.1 | 11.4 to 12.8 |
+| see --under | 10.1 | 8.2 to 12.0 | 10.7 | 10.3 to 11.1 |
+| see --changed | 13.1 | 10.6 to 17.1 | 11.9 | 8.4 to 15.3 |
+| layout list | 11.8 | 10.2 to 14.3 | 10.8 | 10.5 to 11.1 |
+| layout space | 11.9 | 11.3 to 12.4 | 12.0 | one run |
+| refresh | 0.5 | 0.4 to 0.5 | 0.2 | 0.1 to 0.3 |
+| merge | 8.7 | 6.8 to 9.7 | 9.2 | 7.0 to 13.0 |
+| big: layout list | 14.7 | 13.0 to 15.6 | 14.9 | 12.6 to 17.2 |
+| big: see --diagram | 11.0 | 10.5 to 11.8 | 13.0 | 10.9 to 15.9 |
+| big: write in place | 13.2 | 11.6 to 15.7 | 12.4 | 10.3 to 16.5 |
+
+Mean of up to 3 runs. 14 of 108 runs are left out, because a second LabVIEW or a busy second bench ran at the same time. In some of
+the others one or two processes of that bench were there too, so read single rows with care.
+
+Over the 17 commands that start LabVIEW the mean is 11.8 s before and 11.4 s after. That is within the spread, so there is no
+measured gain here: LabVIEW's start and exit take most of the time, and they vary more than lv saves. `refresh` does not start
+LabVIEW.
+
+`bench.py cli DIR OUT.json --runs 1`, three times for each version with no LabVIEW open
 
 ## Single VIs and a new PC
 
@@ -83,4 +118,4 @@ Seconds of all 16 processes together. "extract" is always a first read, the step
 
 - The first read of a large VI, 1.4 s as before, and a rebuild: pylabview's own loops, with no single slow spot.
 - The first `lv grep` on a project, 22 s for 1423 files on 16 processes: the same parser.
-- LabVIEW's start. A start of its own took 3 to 15 s here, 18 s the first time. With LabVIEW closed the commands were not timed.
+- LabVIEW's start: some 11 s for every command while LabVIEW is closed. With LabVIEW open the same commands take 0.2 to 4 s.
