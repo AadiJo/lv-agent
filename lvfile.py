@@ -113,6 +113,15 @@ def new_size(vi: Path) -> None:
         f.write(bytes((int(time.time() * 10) - f.tell()) % 1024))
 
 
+def drop(f: Path) -> None:
+    """Delete a working copy. A LabVIEW that just died holds on to it for a moment; that must not hide why it died."""
+    for _ in range(25):
+        try:
+            return f.unlink(missing_ok=True)
+        except PermissionError:
+            time.sleep(0.2)
+
+
 class Parts:
     """A VI taken apart, see opened(). Change the trees in place, then save()."""
 

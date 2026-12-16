@@ -39,7 +39,6 @@ read, find, grep and diff never need LabVIEW. The others start it and quit it ag
 open is used as it is and is left open, and its windows stay where they are.
 """
 import contextlib
-import copy
 import hashlib
 import html
 import json
@@ -49,8 +48,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
-import queue
 import time
 import xml.etree.ElementTree as ET
 import zlib
@@ -61,8 +58,10 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # the bundled python does not look beside the script
 import lvfile  # noqa: E402  before the others: it sets the path to the engine
 import lvkeep  # noqa: E402
+import lvsession  # noqa: E402
 import lvtext  # noqa: E402
-from lvfile import CACHE, HERE, CannotRepack, Fail, opened  # noqa: E402
+from lvfile import CACHE, HERE, CannotRepack, Fail, drop, opened  # noqa: E402
+from lvsession import Session  # noqa: E402
 from lvtext import Compact, Full  # noqa: E402
 
 LABVIEW = Path(r"C:\Program Files\National Instruments")
@@ -77,596 +76,6 @@ def win(path):
     """A Windows path from what a shell hands over, /mnt/c/... from WSL included."""
     m = re.match(r"/(?:mnt/)?([a-zA-Z])(/.*)?$", path)
     return Path(f"{m[1]}:{m[2] or '/'}" if m else path).absolute()
-
-
-# ---- LabVIEW, on demand ---------------------------------------------------------------------------------------------
-
-def _labview_pids():
-    """The processes named LabVIEW.exe, from the system's own list: `tasklist` takes 0.2 s each time."""
-    import ctypes
-    from ctypes import wintypes
-
-    class Entry(ctypes.Structure):  # PROCESSENTRY32W
-        _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD), ("heap", ctypes.c_size_t),
-                    ("module", wintypes.DWORD), ("threads", wintypes.DWORD), ("parent", wintypes.DWORD),
-                    ("priority", wintypes.LONG), ("flags", wintypes.DWORD), ("exe", wintypes.WCHAR * 260)]
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    for f in (kernel.Process32FirstW, kernel.Process32NextW):
-        f.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
-    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    snap = kernel.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
-    if snap == wintypes.HANDLE(-1).value:
-        raise ctypes.WinError(ctypes.get_last_error())
-    pids, e = set(), Entry(size=ctypes.sizeof(Entry))
-    more = kernel.Process32FirstW(snap, ctypes.byref(e))
-    while more:
-        if e.exe.lower() == "labview.exe":
-            pids.add(e.pid)
-        more = kernel.Process32NextW(snap, ctypes.byref(e))
-    kernel.CloseHandle(snap)
-    return pids
-
-
-def _windows(pids):
-    """Titles of the LabVIEW windows on the screen. A dialog of a running VI has none."""
-    import ctypes
-    from ctypes import wintypes
-    user, titles = ctypes.windll.user32, []
-
-    @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
-    def look(h, _):
-        pid, text = wintypes.DWORD(), ctypes.create_unicode_buffer(256)
-        user.GetWindowThreadProcessId(h, ctypes.byref(pid))
-        if pid.value in pids and user.IsWindowVisible(h):
-            user.GetClassNameW(h, text, 256)
-            if text.value == "LVDChild":
-                user.GetWindowTextW(h, text, 256)
-                titles.append(text.value)
-        return True
-    user.EnumWindows(look, 0)
-    return titles
-
-
-def _off_taskbar(users, up):
-    """While LabVIEW starts, until `up` is set: hide its empty frame window, all it has on the screen, a taskbar button.
-    `users` are the processes that were there before, and are not touched."""
-    import ctypes
-    from ctypes import wintypes
-    user, pid, last = ctypes.windll.user32, wintypes.DWORD(), False
-    user.FindWindowExW.restype, user.FindWindowExW.argtypes = wintypes.HWND, [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
-    while not last:
-        last, h = up.wait(0.02), None
-        while h := user.FindWindowExW(None, h, "LVFrame", None):
-            user.GetWindowThreadProcessId(wintypes.HWND(h), ctypes.byref(pid))
-            if pid.value not in users and user.IsWindowVisible(wintypes.HWND(h)):
-                user.ShowWindow(wintypes.HWND(h), 0)
-
-
-def _full_speed():
-    """Keep this process on the fast cores. After some 2 s Windows moves a program without a window of its own to the
-    efficiency cores, which take twice as long."""
-    import ctypes
-    kernel = ctypes.windll.kernel32
-    kernel.GetCurrentProcess.restype = ctypes.c_void_p
-    # ProcessPowerThrottling: version 1, the execution speed is ours to say, and it is not throttled
-    kernel.SetProcessInformation(ctypes.c_void_p(kernel.GetCurrentProcess()), 4, (ctypes.c_uint32 * 3)(1, 1, 0), 12)
-
-
-def _kill(pids):
-    for pid in pids:
-        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
-
-
-class LabVIEW_:
-    """One LabVIEW over ActiveX, on its own thread so that a hang has a deadline. It starts in the background as
-    soon as the object exists, quits when the block ends, and never kills a LabVIEW it did not start. Commands that
-    run at the same time take turns."""
-
-    def __enter__(self):
-        import msvcrt
-        CACHE.mkdir(parents=True, exist_ok=True)
-        self.lock = (CACHE / "lock").open("a+")
-        for left in range(1200, -1, -1):
-            try:
-                self.lock.seek(0)
-                msvcrt.locking(self.lock.fileno(), msvcrt.LK_NBLCK, 1)
-                break
-            except OSError:
-                if not left:
-                    raise Fail("another lv command has been using LabVIEW for 5 minutes") from None
-                time.sleep(0.25)
-        # one that an earlier command started is on its way out: wait for it, it is not the user's
-        mine = CACHE / "started"
-        last = set(map(int, mine.read_text().split())) if mine.exists() else set()
-        for _ in range(40):
-            if not last & _labview_pids():
-                break
-            time.sleep(0.25)
-        else:
-            if not any(_windows(last)):  # no VI window on it, so nobody took it over
-                _kill(last & _labview_pids())
-        mine.unlink(missing_ok=True)
-        self.before = _labview_pids()
-        self.jobs = queue.Queue()
-        self.thread = threading.Thread(target=self._loop, daemon=True)
-        self.thread.start()
-        return self
-
-    def _loop(self):
-        app = err = None
-        up = threading.Event()
-        threading.Thread(target=_off_taskbar, args=(self.before, up), daemon=True).start()
-        try:
-            base = HERE / "vendor" / "pywin32"
-            sys.path[:0] = [str(base / "win32"), str(base / "win32" / "lib"), str(base)]
-            os.add_dll_directory(str(base / "pywin32_system32"))
-            import pythoncom
-            import win32com.client
-            pythoncom.CoInitialize()
-            for left in range(20, -1, -1):  # refused while an earlier LabVIEW is still quitting
-                try:
-                    app = win32com.client.DispatchEx("LabVIEW.Application")
-                    break
-                except pythoncom.com_error:
-                    if not left:
-                        raise
-                    time.sleep(0.5)
-            app._FlagAsMethod("GetVIReference")
-        except Exception as e:  # reported by the first job
-            err = e
-        up.set()
-        while (job := self.jobs.get()) is not None:
-            fn, box, done = job
-            try:
-                if err:
-                    raise Fail(f"LabVIEW did not start: {err}")
-                box.append(fn(app))
-            except Exception as e:
-                box.append(e)
-            done.set()
-        if app:
-            del app
-            pythoncom.CoUninitialize()
-
-    def call(self, fn, timeout=90):
-        box, done = [], threading.Event()
-        self.jobs.put((fn, box, done))
-        if not done.wait(timeout):
-            ours = _labview_pids() - self.before
-            _kill(ours)
-            raise Fail(f"LabVIEW gave no answer in {timeout} s" + (", stopped it. " if ours else ". It is the user's own, left running. ")
-                       + "It is usually behind a dialog: open LabVIEW by hand once and look (licence wizard, missing VI search).")
-        if isinstance(box[0], Exception):
-            raise box[0]
-        return box[0]
-
-    def __exit__(self, *_):
-        ours = _labview_pids() - self.before
-        (CACHE / "started").write_text(" ".join(map(str, ours)))
-        self.jobs.put(None)
-        self.thread.join(20)
-        for _ in range(50):  # it is gone in about half a second, unless a dialog holds it
-            titles = _windows(ours)
-            # "": the dialog of a VI that was stopped. The other: LabVIEW converted VIs that were only loaded as callees.
-            if {"", "Save changes? (Exit)"} & set(titles):
-                _kill(ours)
-            if titles or not ours & _labview_pids():
-                break
-            time.sleep(0.1)
-        self.lock.close()
-
-    def geometry(self, vi, uids, place=None):
-        """uid -> (x, y, width, height, joints). `place` is the project that holds the copy to ask, else the VI as it is
-        on its own. An object that LabVIEW does not have under that uid is at 0,0 and has no size."""
-        helper = _helper("geometry")
-
-        def go(app):
-            got = _ask(place or app, helper, {"path": str(vi), "uids": uids}, "position", "size", "joints", "error")
-            return {u: (*p, *s, [int(n) for n in re.findall(r"<Val>(-?\d+)</Val>", j)]) if not e[0] else (0, 0, 0, 0, [])
-                    for u, p, s, j, e in zip(uids, *got)}
-        return self.call(go)
-
-    def arrange(self, vi, steps):
-        """Run layout steps, (helper, its inputs), on the VI and save it."""
-        helpers = [_helper(name) for name, _ in steps]
-
-        def go(app):
-            v = _open(app, vi)
-            for h, (name, inputs) in zip(helpers, steps):
-                failed, code, source = _ask(app, h, {"path": str(vi)} | {k: _variants(x) for k, x in inputs.items()}, "error")[0]
-                if failed:
-                    raise Fail(f"LabVIEW refuses {name} {inputs}: {code} {source}")
-            v.SaveInstrument()
-        self.call(go)
-
-    def panel_window(self, vi, width, height):
-        """Make the front panel window show this much of the panel."""
-        def go(app):
-            v = _open(app, vi)
-            left, top = v.FPWinPanelBounds[:2]
-            v.FPWinPanelBounds = left, top, left + width, top + height
-            v.SaveInstrument()
-        self.call(go)
-
-    def link(self, vi, jobs):
-        """Make controls and constants instances of a typedef again. jobs: [(uid, .ctl, kind)]. Returns the errors."""
-        helper = _helper("link")
-
-        def go(app):
-            v = _open(app, vi)
-            held = [_open(app, ctl) for _, ctl, _ in jobs]  # one that leaves memory halfway asks to be saved
-            got = [_ask(app, helper, {"path": str(vi), "uid": u, "ctl": str(ctl), "kind": kind}, "error")[0] for u, ctl, kind in jobs]
-            v.SaveInstrument()
-            del v, held
-            return got
-        got = self.call(go)
-        lvfile.new_size(vi)
-        return got
-
-    def busy(self, vi):
-        """Stop when the open LabVIEW holds the VI in a state that a write would destroy."""
-        if self.before and (why := next((m[2] for m in self.in_memory([vi]) if m[2]), "")):
-            raise Fail(f"{why} in LabVIEW, nothing written. " + ("Stop it there first." if "running" in why else
-                       "Save it there, or drop the changes with lv refresh --discard."))
-
-    def errors(self, vi):
-        """None when LabVIEW would run the VI, else the lines of its Error List."""
-        helper = _helper("errors")
-
-        def ask(app):
-            if _open(app, vi).ExecState != 0:
-                return None
-            names, notes, why = _ask(app, helper, {"path": str(vi)}, "errors", "details", "source")
-            return list(dict.fromkeys(_unxml(v) for v in re.findall(r"<Val>(.*?)</Val>", names, re.S))) or [why or "broken, LabVIEW lists no reason"]
-        return self.call(ask)
-
-    def see(self, vi, panel=None, diagram=None):
-        def go(app):
-            v = _open(app, vi)
-            with _panel(v):
-                _print(v, panel, diagram)
-        self.call(go)
-
-    def run(self, vi, values, outputs, charts, seconds, png):
-        """(how it ended, values of the outputs). `charts` is name -> type."""
-        helpers = {_helper("chart", TYPE=t) for t in charts.values()}
-
-        def go(app):
-            v = _open(app, vi)
-            if v.ExecState > 1:
-                raise Fail(f"{vi.name} is already running in the LabVIEW that is open")
-            for k, x in values.items():
-                _set(v, k, x)
-            with _panel(v):
-                start = time.perf_counter()
-                v.Run(True)
-                while (alive := v.ExecState > 1) and time.perf_counter() - start < seconds:
-                    time.sleep(0.01)
-                end = f"finished in {time.perf_counter() - start:.2f} s"
-                if alive:
-                    waits = "waiting in a dialog" if "" in _windows(_labview_pids()) else "still running"
-                    end = f"{waits} after {seconds:g} s: read, then stopped"
-                try:
-                    got = {k: v.GetControlValue(k) for k in outputs}
-                    for h in helpers:
-                        names, data = _ask(app, h, {"path": str(vi)}, "names", "data")
-                        got |= {n: _data(x) for n, x in zip(names, data) if n in charts and "<Dimsize>0<" not in x[:200]}
-                    if png:
-                        _print(v, png)
-                finally:
-                    if alive:
-                        v.Abort()
-            return end, got
-        return self.call(go, seconds + 60)
-
-    def in_memory(self, vis, state=True):
-        """(vi, its reference there, why it must be left alone or "", where it is loaded) for each copy of the VIs that
-        LabVIEW has loaded. A VI open from a project is another copy than the one opened on its own, and each copy is
-        asked where it lives. Without `state` nobody asks why, which is faster."""
-        want = {}
-        for v in vis:
-            want.setdefault(v.name.lower(), []).append(v)
-        helper, edited, norm = _helper("unsaved"), _helper("edited"), lambda p: os.path.normcase(str(p))
-
-        def go(app):
-            unsaved = {norm(p) for p in _ask(app, helper, {}, "unsaved")[0] or ()} if state else set()
-
-            def why(place, ref, v):
-                if not state:
-                    return ""
-                if ref.ExecState > 1:
-                    return "is running"
-                if norm(v) not in unsaved:
-                    return ""
-                # a VI that LabVIEW compiled when it loaded it stays on that list, even after a save
-                return "has unsaved changes" if _ask(place, edited, {"path": str(v)}, "edited")[0] else "recompiled"
-            found = []
-            for place in (app, *(p.Application for p in app.AllProjects or ())):
-                place._FlagAsMethod("GetVIReference")
-                for name in place.ExportedVIs or ():
-                    for v in want.get(name.rpartition(":")[2].lower(), ()):
-                        with contextlib.suppress(Fail):  # another file of that name is the one in memory
-                            ref = _open(place, v)
-                            if norm(ref.Path) == norm(v):
-                                found.append((v, ref, why(place, ref, v), place))
-            return found
-        return [(v, ref, why if why != "recompiled" else "has unsaved changes" if self._moved(v, place) else "", place)
-                for v, ref, why, place in self.call(go)]
-
-    def _moved(self, vi, place):
-        """Is an object or wire of the copy in memory elsewhere than in its file? LabVIEW does not count a move by a
-        script as an edit, so this looks for itself."""
-        copy = vi.with_name(f"{vi.stem}.lv-saved.vi")
-        try:
-            shutil.copyfile(vi, copy)
-            s, at = _layout(self, copy)
-            return self.geometry(vi, list(at), place) != at
-        finally:
-            self.call(lambda app: None)  # LabVIEW has let go of the copy
-            _drop(copy)
-
-    def reload(self, found):
-        """Make LabVIEW read these copies from disk again. A reload puts the windows where the file says: `pin` makes
-        the file say where they are, and what still moved is put back here."""
-        window, scroll = _helper("window"), _helper("scroll")
-
-        def go(app):
-            for v, ref, _, place in found:
-                with _windows_kept(place, ref, v, window, scroll):
-                    try:
-                        # twice: the first load compiles, which LabVIEW counts as an unsaved change, the second takes it
-                        # from the cache
-                        ref.Revert()
-                        ref.Revert()
-                    except Exception as e:
-                        raise Fail(f"LabVIEW did not reload {v.name}: {_why(e)}") from None
-        self.call(go)
-
-    def pin(self, draft, found):
-        """Give a draft the window place, size and scroll position of the copy that the user has open, so that the
-        reload moves nothing on the screen. LabVIEW writes these into a copy of what it has in memory, and the draft
-        takes them from there. A draft that cannot take them stays as it is."""
-        live, pinned = (draft.with_name(f"{draft.stem.removesuffix('.lv-draft')}.lv-{n}.vi") for n in ("live", "pinned"))
-
-        def save(app):
-            for _, ref, _, _ in found:
-                if _shown(ref):
-                    ref._FlagAsMethod("SaveInstrument")
-                    ref.SaveInstrument(str(live), True, False)  # a copy: the VI in memory keeps its file and its state
-                    return True
-        try:
-            if self.call(save) and _windows_from(live, draft, pinned) and self.errors(pinned) == self.errors(draft):
-                os.replace(pinned, draft)
-        except Exception:
-            pass
-        finally:
-            self.call(lambda app: None)  # LabVIEW has let go of the copies
-            _drop(live)
-            _drop(pinned)
-
-
-def _helper(name, **places):
-    """One of the VIs in helpers/, composed when it is first needed. `places` fill the @NAME@s in its text."""
-    src = HERE / "helpers" / f"{name}.xml"
-    vi = CACHE / (name + ("-" + hashlib.sha1(repr(places).encode()).hexdigest()[:8] if places else "") + ".vi")
-    if not vi.exists() or vi.stat().st_mtime < src.stat().st_mtime:
-        CACHE.mkdir(parents=True, exist_ok=True)
-        text = src.read_text(encoding="utf8")
-        for k, x in places.items():
-            text = text.replace(f"@{k}@", lvtext.attr(x))
-        lvfile.compose(lvtext.from_compact(Compact(text), vi), vi)
-    return vi
-
-
-def _ask(app, helper, inputs, *outputs):
-    h = _open(app, helper)
-    for k, x in inputs.items():
-        h.SetControlValue(k, x)
-    h.Run(False)
-    return [h.GetControlValue(k) for k in outputs]
-
-
-def _shown(ref):
-    """The handles of the VI's windows that are on the screen: panel, diagram."""
-    import ctypes
-    with contextlib.suppress(Exception):  # a VI without a window has no handles to give
-        return [h for h in (ref._FPWinOSWindow, ref._BDWinOSWindow) if h and ctypes.windll.user32.IsWindowVisible(ctypes.c_void_p(h))]
-    return []
-
-
-def _windows_from(live, draft, to):
-    """Write `draft` to `to` with what `live` says of its windows: where the panel and the diagram are on the screen,
-    their size, how far they are scrolled, the scroll bars. False when the file cannot be written."""
-
-    def take(ours, theirs, tags, before):
-        for tag in tags:
-            x, y = ours.find(tag), theirs.find(tag)
-            if x is not None and y is not None:
-                x.text = y.text
-            elif y is not None:
-                ours.insert(list(ours).index(ours.find(before)), copy.deepcopy(y))
-            elif x is not None:
-                ours.remove(x)
-    with opened(draft) as new, opened(live) as shown:
-        for ours, theirs in ((new.diagram, shown.diagram), (new.panel, shown.panel)):
-            take(ours, theirs, ("winFlags", "pBounds", "origin"), "instrStyle")
-            p, q = (r.find("root/paneHierarchy") for r in (ours, theirs))
-            if p is not None and q is not None and p.get("class") == q.get("class") == "pane":
-                take(p, q, ("bounds", "paneFlags", "origin"), "docBounds")
-                was = {e.findtext("partID"): e for e in q.find("partsList")}
-                for e in p.find("partsList"):  # the content and the scroll bars, which follow the size of the window
-                    if e.findtext("partID") in ("28", "38", "39", "44") and (w := was.get(e.findtext("partID"))) is not None:
-                        take(e, w, ("objFlags", "bounds"), "partID")
-        try:
-            new.save(to)
-        except CannotRepack:
-            return False
-    return True
-
-
-@contextlib.contextmanager
-def _windows_kept(place, ref, vi, window, scroll):
-    """While LabVIEW reloads a VI: put its panel and diagram windows back at the place, size and scroll position the
-    user gave them, when the reload took other ones from the file. `window` and `scroll` are the helpers that read and
-    set where the diagram is scrolled to."""
-    import ctypes
-    from ctypes import wintypes
-    user = ctypes.windll.user32
-
-    class Placement(ctypes.Structure):
-        _fields_ = [("length", wintypes.UINT), ("flags", wintypes.UINT), ("show", wintypes.UINT),
-                    ("min", wintypes.POINT), ("max", wintypes.POINT), ("normal", wintypes.RECT)]
-
-    def placed(h):
-        p = Placement(length=ctypes.sizeof(Placement))
-        user.GetWindowPlacement(wintypes.HWND(h), ctypes.byref(p))
-        return p
-    was = [(h, placed(h)) for h in _shown(ref)]
-    if not was:
-        yield
-        return
-    panel_at, diagram_at = ref.FPWinOrigin, _ask(place, window, {"path": str(vi)}, "origin")[0]
-    try:
-        yield
-    finally:
-        for h, p in was:
-            if bytes(placed(h)) != bytes(p):
-                p.show = {1: 4, 2: 7}.get(p.show, p.show)     # as it was shown, without making it the active window
-                user.SetWindowPlacement(wintypes.HWND(h), ctypes.byref(p))
-        with contextlib.suppress(Exception):
-            if ref.FPWinOrigin != panel_at:
-                ref.FPWinOrigin = panel_at
-            if _ask(place, window, {"path": str(vi)}, "origin")[0] != diagram_at:
-                _ask(place, scroll, {"path": str(vi), "origin": _variants(list(diagram_at))}, "error")
-
-
-@contextlib.contextmanager
-def _panel(v):
-    """The panel in memory, hidden when it was closed. Without it a chart draws nothing."""
-    closed = v.FPState == 2
-    if closed:
-        v.OpenFrontPanel(False, 3)
-    try:
-        yield
-    finally:
-        if closed:
-            v.CloseFrontPanel()
-
-
-def _print(v, panel=None, diagram=None):
-    with tempfile.TemporaryDirectory() as tmp:
-        v.PrintVIToHTML(os.path.join(tmp, "x.html"), False, 1, 0, 24, tmp)
-        for end, to in (("p", panel), ("d", diagram)):
-            if to:
-                if not os.path.exists(os.path.join(tmp, f"x{end}.png")):
-                    raise Fail("LabVIEW prints no diagram for this VI: it is a global, polymorphic, or its diagram is locked or removed")
-                to.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(os.path.join(tmp, f"x{end}.png"), to)
-
-
-def _why(e):
-    """LabVIEW's own words in an ActiveX error."""
-    info = getattr(e, "excepinfo", None)
-    return info[2] if info else e
-
-
-def _drop(f):
-    """Delete a working copy. A LabVIEW that just died holds on to it for a moment; that must not hide why it died."""
-    for _ in range(25):
-        try:
-            return f.unlink(missing_ok=True)
-        except PermissionError:
-            time.sleep(0.2)
-
-
-def _open(app, vi):
-    try:
-        v = app.GetVIReference(str(vi), "", False, 0)
-    except Exception as e:
-        raise Fail(f"LabVIEW cannot load {os.path.basename(str(vi))}: {_why(e)}") from None
-    v._FlagAsMethod("Run", "Abort", "SetControlValue", "GetControlValue", "OpenFrontPanel", "CloseFrontPanel", "PrintVIToHTML", "Revert", "SaveInstrument")
-    return v
-
-
-def _variants(x):
-    """A list as an array of variants at every level, which is how LabVIEW takes a cluster."""
-    if not isinstance(x, list):
-        return x
-    import pythoncom
-    from win32com.client import VARIANT
-    return VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, [_variants(i) for i in x])
-
-
-def _set(v, k, x):
-    """Set a control and look whether it took the value: LabVIEW drops one of the wrong shape, often without an error."""
-    from pythoncom import com_error
-    for form in (lambda y: y, _variants):
-        try:
-            v.SetControlValue(k, form(x))
-        except (TypeError, com_error):
-            continue
-        if _same(x, v.GetControlValue(k)):
-            return
-    raise Fail(f"control '{k}' did not take {json.dumps(x)}, it holds {json.dumps(_brief(v.GetControlValue(k)), default=str)}. "
-               "Write a cluster as a list in the order of its type, an enum as its index.")
-
-
-def _same(x, y):
-    if isinstance(x, list):
-        return isinstance(y, (list, tuple)) and len(x) == len(y) and all(map(_same, x, y))
-    if isinstance(x, (int, float)) and isinstance(y, (int, float)):
-        return abs(x - y) <= 1e-6 * max(1, abs(x))
-    return str(x) == str(y)
-
-
-def _unxml(s):
-    return html.unescape(s).strip()
-
-
-def _data(xml):
-    """A value out of LabVIEW's Flatten To XML."""
-    def go(e):
-        kids = [c for c in e if c.tag not in ("Name", "NumElts", "Dimsize", "Choice")]
-        val = e.findtext("Val")
-        if e.tag == "Array":
-            dims = [int(d.text) for d in e.findall("Dimsize")]
-            flat = [] if 0 in dims else [go(c) for c in kids]
-            for n in reversed(dims[1:]):
-                flat = [flat[i:i + n] for i in range(0, len(flat), n)]
-            return flat
-        if e.tag == "Cluster":
-            return {c.findtext("Name") or str(i): go(c) for i, c in enumerate(kids)}
-        if e.tag == "Boolean":
-            return val == "1"
-        if choices := [c.text for c in e.findall("Choice")]:
-            return choices[int(val)] if int(val) < len(choices) else int(val)
-        if val is None:
-            return {c.findtext("Name") or str(i): go(c) for i, c in enumerate(kids)} if kids else (e.text or "")
-        for number in (int, float):
-            with contextlib.suppress(ValueError):
-                return number(val)
-        return val
-    try:
-        return go(ET.fromstring(xml))
-    except (ET.ParseError, ValueError):
-        return xml
-
-
-def _brief(x):
-    """The same value with every long list cut to what an agent needs to see its shape."""
-    if isinstance(x, dict):
-        return {k: _brief(v) for k, v in x.items()}
-    if not isinstance(x, (list, tuple)):
-        return x
-    n = len(x)
-    if n <= 24:
-        return [_brief(v) for v in x]
-    if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in x):
-        pick = [x[round(i * (n - 1) / 19)] for i in range(20)]
-        return {"points": n, "min": min(x), "max": max(x), "mean": float(f"{sum(x) / n:.6g}"),
-                "20 evenly spaced": [float(f"{v:.6g}") if isinstance(v, float) else v for v in pick]}
-    return {"items": n, "first 5": [_brief(v) for v in x[:5]], "last 5": [_brief(v) for v in x[-5:]]}
 
 
 # ---- commands -------------------------------------------------------------------------------------------------------
@@ -862,7 +271,7 @@ def _spots(lv, vi, added):
     None when a diagram is empty or has no room: the caller then rebuilds, and that grows the structure."""
     import lvlayout
     from collections import Counter
-    s, at = _layout(lv, vi)
+    s, at = lv.layout(vi)
     heap = lvkeep.Heap.of(vi)
     known = lambda u: heap.full.get(str(s.terminal.get(u, u)))
     rooms = {r.diagram: r for r in lvlayout.rooms(vi, s, at)}
@@ -1010,7 +419,7 @@ def _in_place(lv, v, edit, new, draft):
     if any(comments):
         done = lv and patch_comments(lv, draft if changed else v, *comments, with_comments)
         if not done:
-            _drop(draft)
+            drop(draft)
             return None
         os.replace(with_comments, draft)
         did, notes = did + [done[0]], done[1]
@@ -1071,14 +480,14 @@ def _settle(lv, draft):
                     link.text = f"0x{int(u):04X}"
             f.save()
         if _code(saved) == _code(draft) and not lv.errors(saved):
-            _drop(draft)
+            drop(draft)
             draft, saved = saved, draft
     except (Fail, ValueError, OSError):                       # the draft is good as it is, only its uids are not LabVIEW's
         if os.environ.get("LV_DEBUG"):
             import traceback
             traceback.print_exc()
     finally:
-        _drop(saved)
+        drop(saved)
     return draft
 
 
@@ -1089,7 +498,7 @@ def _leftovers(v):
     if old.exists() and not v.exists():
         os.replace(old, v)
     for end in ("lv-old", "lv-draft.vi", "lv-draft2.vi", "lv-draft3.vi", "lv-live.vi", "lv-pinned.vi"):
-        _drop(v.with_name(f"{v.stem}.{end}"))
+        drop(v.with_name(f"{v.stem}.{end}"))
 
 
 def _lost(wanted: Full, draft: Path, relinked=()):
@@ -1121,7 +530,7 @@ def _is_global(vi):
 def _swap(lv, draft, v):
     """Put the draft in place. When that breaks a VI that calls this one, put the old file back."""
     callers = [c for c in _callers(v) if lv.errors(c) is None]
-    found = lv.in_memory([v], state=False) if lv.before else []
+    found = lv.loaded([v], state=False)
     reload = lambda: lv.reload(found)
     lv.pin(draft, found)
     old = v.with_name(f"{v.stem}.lv-old")
@@ -1142,14 +551,14 @@ def _swap(lv, draft, v):
 
 def _put(lv, draft, v):
     """Put a draft with the same code in place."""
-    found = lv.in_memory([v], state=False) if lv and lv.before else []
+    found = lv.loaded([v], state=False) if lv else []
     if found:
         lv.pin(draft, found)
     lvfile.new_size(draft)                                          # LabVIEW saved it: without this the next read of a second
     os.replace(draft, v)                                      # change within 10 s shows the first one
     if found:
         lv.reload(found)
-        lv.call(lambda app: _open(app, v).ExecState and None)  # compiled now, else it has unsaved changes when the user opens it
+        lv.compile(v)
 
 
 def cmd_write(paths, opt):
@@ -1160,7 +569,7 @@ def cmd_write(paths, opt):
         if v.exists() and not opt.get("--replace"):
             raise Fail(f"{v} exists. --replace overwrites it.")
     bad = 0
-    with contextlib.nullcontext() if opt.get("--no-check") else LabVIEW_() as lv:
+    with contextlib.nullcontext() if opt.get("--no-check") else Session() as lv:
         for x, v in pairs:
             t = time.perf_counter()
             draft = v.with_name(f"{v.stem}.lv-draft.vi")
@@ -1237,7 +646,7 @@ def cmd_write(paths, opt):
                 bad = 1
                 print(f"{v.name}: {e}")
             finally:
-                _drop(draft)
+                drop(draft)
     return bad
 
 
@@ -1251,7 +660,7 @@ def _tidy(lv, draft, sized):
     try:
         s = lvlayout.scene(tidy)
         lv.arrange(tidy, [("clean", {})] + [("move", {"uid": int(e.get("uid")), "to": [0, 0]}) for e in lvlayout.controls(s)])
-        s, at = _layout(lv, tidy, s)
+        s, at = lv.layout(tidy, s)
         moves = lvlayout.free_comments(lvlayout.rooms(tidy, s, at), s, at)
         spots, (width, height) = lvlayout.panel(s, at)
         if moves or spots:
@@ -1260,13 +669,13 @@ def _tidy(lv, draft, sized):
             lv.panel_window(tidy, min(max(width, 320), 1400), min(max(height, 200), 800))
         if _code(tidy) == _code(draft) and not lv.errors(tidy):
             lvfile.new_size(tidy)
-            _drop(draft)
+            drop(draft)
             return tidy
     except Fail:                                              # the layout is a nicety, the code is not
         if os.environ.get("LV_DEBUG"):
             import traceback
             traceback.print_exc()
-    _drop(tidy)
+    drop(tidy)
     return draft
 
 
@@ -1275,7 +684,7 @@ def _overlaps(lv, vi, old=None):
     import lvlayout
 
     def look(f):
-        s, at = _layout(lv, f)
+        s, at = lv.layout(f)
         return lvlayout.overlaps(lvlayout.rooms(f, s, at), at)
     got = look(vi)
     if got and old:
@@ -1306,14 +715,6 @@ def _outside(vi, old=None):
 def _code(vi: Path) -> str:
     """The VI as text without the name of the file."""
     return lvtext.to_compact(lvfile.read(vi), vi).partition(">")[2]
-
-
-def _layout(lv, vi, s=None):
-    """(what is on the diagram, uid -> geometry)"""
-    import lvlayout
-    s = s or lvlayout.scene(vi)
-    uids = [int(u) for u in lvtext.elements(s.root) if u.isdigit()]
-    return s, lv.geometry(vi, [*uids, *s.terminal.values(), *(w.uid for w in s.wires)])
 
 
 def _print_layout(vi, s, at):
@@ -1388,13 +789,13 @@ def cmd_layout(args, opt):
     import lvlayout
     v, ops = win(args[0]), args[1:]
     if not ops:
-        with LabVIEW_() as lv:
-            _print_layout(v, *_layout(lv, v))
+        with Session() as lv:
+            _print_layout(v, *lv.layout(v))
         return
     s = lvlayout.scene(v)
     steps, through = _steps(s, ops)
     draft = v.with_name(f"{v.stem}.lv-draft.vi")
-    with LabVIEW_() as lv:
+    with Session() as lv:
         try:
             lv.busy(v)
             before = lv.errors(v)
@@ -1424,7 +825,7 @@ def cmd_layout(args, opt):
             if want:
                 last, draft = draft, v.with_name(f"{v.stem}.lv-draft2.vi")  # a name that LabVIEW has not loaded
                 shutil.copyfile(last, draft)
-                _drop(last)
+                drop(last)
                 lvlayout.set_tables(draft, want)
             if _code(draft) != _code(v):
                 raise Fail("nothing written: LabVIEW updates the code of this older VI when it saves it. Save it in LabVIEW once, then try again")
@@ -1435,7 +836,7 @@ def cmd_layout(args, opt):
             out = [f"{x}. Make room with space, or move it back" for x in _outside(draft, v)[0]] + _overlaps(lv, draft)
             _put(lv, draft, v)
         finally:
-            _drop(draft)
+            drop(draft)
     print(f"{v.name}: {len(ops)} layout change(s), same code" + (f", {win(opt['-o'])}" if opt.get("-o") else ""))
     for note in out:
         print("note:", note)
@@ -1454,7 +855,7 @@ def _vis(paths):
 def cmd_check(paths, opt):
     vis = list(_vis(paths))
     broken = 0
-    with LabVIEW_() as lv:
+    with Session() as lv:
         for v in vis:
             try:
                 e = lv.errors(v)
@@ -1525,14 +926,14 @@ def cmd_run(args, opt):
     probes, log = opt.get("--probe", []), CACHE / "probe.txt"
     tapped = _probe(full, probes) if probes else ""
     target, tap = vi, vi.with_name("lv-tap.vi")
-    with LabVIEW_() as lv:
+    with Session() as lv:
         if e := lv.errors(vi):
             raise Fail("broken, not run:\n  " + "\n  ".join(e))
         try:
             if probes:  # a copy with the taps runs instead, next to the original so that its subVIs are found
                 target = vi.with_name(f"{vi.stem}.lv-probe.vi")
                 log.unlink(missing_ok=True)
-                shutil.copyfile(_helper("tap", LOG=str(log).replace("\\", r"\5C").replace(":", r"\3A")), tap)
+                shutil.copyfile(lvsession.helper_vi("tap", LOG=str(log).replace("\\", r"\5C").replace(":", r"\3A")), tap)
                 lvfile.compose(tapped, target)
                 if e := lv.errors(target):
                     raise Fail("LabVIEW refuses the copy with the probes, not run:\n  " + "\n  ".join(e))
@@ -1540,17 +941,17 @@ def cmd_run(args, opt):
             end, got = lv.run(target, values, outputs, charts, seconds, png)
         finally:
             if probes:
-                lv.call(lambda app: None)  # LabVIEW has let go of the copy
-                _drop(target)
-                _drop(tap)
+                lv.release()
+                drop(target)
+                drop(tap)
     print(end)
     if probes:
         seen = re.findall(r"^@@(\d+) (\d+)\r?\n(.*?)(?=^@@\d+ \d+\r?$|\Z)", log.read_text(encoding="mbcs", newline="") if log.exists() else "", re.S | re.M)
         for n, p in enumerate(probes):
-            got[f"probe {p}"] = [_data(x) for i, _, x in seen if int(i) == n]
+            got[f"probe {p}"] = [lvsession.value(x) for i, _, x in seen if int(i) == n]
     if "--data" in opt:
         win(opt["--data"]).write_text(json.dumps(got, default=str, ensure_ascii=False), encoding="utf8")
-    print("{\n" + ",\n".join(f" {json.dumps(k, ensure_ascii=False)}: {json.dumps(_brief(x), default=str, ensure_ascii=False)}" for k, x in got.items()) + "\n}")
+    print("{\n" + ",\n".join(f" {json.dumps(k, ensure_ascii=False)}: {json.dumps(lvsession.brief(x), default=str, ensure_ascii=False)}" for k, x in got.items()) + "\n}")
 
 
 def cmd_see(paths, opt):
@@ -1573,7 +974,7 @@ def cmd_see(paths, opt):
     to = win(opt["-o"]).resolve() if "-o" in opt else CACHE / "see" / f"{vi.stem}.{name}.png"
     if uids or marks:
         return _see_piece(vi, uids, marks, to)
-    with LabVIEW_() as lv:
+    with Session() as lv:
         lv.see(vi, **{what: to})
     print(to)
 
@@ -1616,12 +1017,12 @@ def _see_piece(vi, uids, marks, to):
             print("no picture: nothing that was asked for can be shown")
             return 1
         lvfile.new_size(copy)
-        with LabVIEW_() as lv:
+        with Session() as lv:
             lv.see(copy, diagram=to)
             joints = [a[4] for a in lv.geometry(copy, wires).values()] if wires else []
-            lv.call(lambda app: None)  # LabVIEW has let go of the copy
+            lv.release()
     finally:
-        _drop(copy)
+        drop(copy)
     # the picture starts where the first object or wire does, a wire is drawn with 3 px around it. Comments that
     # LabVIEW does not print take room in the picture of one VI and none in another: the picture's size tells which
     rim = 10 if marks else 0                                  # room for the box around an object at the edge
@@ -1659,22 +1060,22 @@ def _see_piece(vi, uids, marks, to):
 
 
 def cmd_refresh(paths, opt):
-    if not _labview_pids():
+    if not lvsession.is_open():
         print("LabVIEW is not open: nothing holds an old copy, the next start reads the files from disk")
         return 0
     bad = 0
-    with LabVIEW_() as lv:
+    with Session() as lv:
         if opt.get("--cache"):
-            lv.call(lambda app: (app._FlagAsMethod("ClearUserAndLVAddonsCompiledObjectCache"), app.ClearUserAndLVAddonsCompiledObjectCache()))
+            lv.clear_cache()
             print("compiled object cache cleared, LabVIEW recompiles each VI when it next loads it")
-        found = lv.in_memory(list(_vis(paths)))
+        found = lv.loaded(_vis(paths))
         for f in found:
-            if f[2] and not (opt.get("--discard") and "unsaved" in f[2]):
+            if f.busy and not (opt.get("--discard") and "unsaved" in f.busy):
                 bad = 1
-                print(f"{f[0]}: {f[2]} in LabVIEW, left alone" + (" (--discard drops them)" if "unsaved" in f[2] else ""))
+                print(f"{f.vi}: {f.busy} in LabVIEW, left alone" + (" (--discard drops them)" if "unsaved" in f.busy else ""))
             else:
                 lv.reload([f])
-                print(f"{f[0]}: reloaded")
+                print(f"{f.vi}: reloaded")
         if paths and not found:
             print("none of these VIs is in memory")
     return bad
@@ -1907,7 +1308,7 @@ def cmd_merge(args, opt):
         if whole or v != here:
             draft = v.with_name(f"{v.stem}.lv-draft.vi")
             shutil.copyfile(whole or ours, draft)
-            with LabVIEW_() as lv:
+            with Session() as lv:
                 if v.exists():
                     lv.busy(v)
                 _put(lv, draft, v)
@@ -1976,6 +1377,16 @@ def _usage(name):
     """The lines about one command in the text at the top of this file."""
     found = re.search(rf"^  lv {name}\b.*\n(?:   .*\n)*", __doc__, re.M)
     return found[0].rstrip() if found else ""
+
+
+def _full_speed():
+    """Keep this process on the fast cores. After some 2 s Windows moves a program without a window of its own to the
+    efficiency cores, which take twice as long."""
+    import ctypes
+    kernel = ctypes.windll.kernel32
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    # ProcessPowerThrottling: version 1, the execution speed is ours to say, and it is not throttled
+    kernel.SetProcessInformation(ctypes.c_void_p(kernel.GetCurrentProcess()), 4, (ctypes.c_uint32 * 3)(1, 1, 0), 12)
 
 
 def main(argv):
