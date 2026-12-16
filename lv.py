@@ -55,7 +55,9 @@ import queue
 import time
 import xml.etree.ElementTree as ET
 import zlib
+from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 VENDOR = HERE / "vendor" / "labview-mcp"
@@ -78,6 +80,10 @@ lvheap.run_pylabview = worker._inproc_pylabview  # no second python per VI, whoe
 
 class Fail(Exception):
     """A message for the agent, printed without a traceback."""
+
+
+class Usage(Exception):
+    """The command line is wrong: why, in a few words. It is printed with what the command takes."""
 
 
 def win(path):
@@ -1283,7 +1289,7 @@ def _put(lv, draft, v):
 
 def cmd_write(paths, opt):
     if len(paths) % 2 or not paths:
-        raise Fail("usage: lv write X.xml X.vi [Y.xml Y.vi ...] [--replace] [--no-check] [--relayout]")
+        raise Usage("wrong number of files")
     pairs = [(win(x), win(v)) for x, v in zip(paths[::2], paths[1::2])]
     for x, v in pairs:
         if v.exists() and not opt.get("--replace"):
@@ -1686,7 +1692,7 @@ def cmd_run(args, opt):
 
 def cmd_see(paths, opt):
     if len(paths) != 1:
-        raise Fail("usage: lv see X.vi [--diagram | --under UID[,UID...] | --changed [--since REV]] [--mark UID[,UID...]] [-o FILE.png]")
+        raise Usage("wrong number of files")
     vi = win(paths[0])
     uids, marks = ([u for u in (opt.get(k) or "").split(",") if u] for k in ("--under", "--mark"))
     if opt.get("--changed") or "--since" in opt:
@@ -1933,7 +1939,7 @@ def cmd_grep(args, opt):
     while args and re.fullmatch("-[inrE]+", args[0]):         # the habits of grep: all of these are how it works anyway
         args = args[1:]
     if not args:
-        raise Fail("usage: lv grep PATTERN [DIR|FILE...] [--files]")
+        raise Usage("no pattern")
     t = time.perf_counter()
     try:
         pattern = re.compile(args[0], re.I)
@@ -2010,7 +2016,7 @@ def _versions(*names):
 def cmd_diff(args, opt):
     import lvmerge
     if len(args) not in (1, 2):
-        raise Fail("usage: lv diff A.vi B.vi, lv diff X.vi (what changed since the last commit), or lv diff REV:X.vi X.vi")
+        raise Usage("wrong number of files")
     if len(args) == 1:
         rev, path = _rev(args[0])
         args = [f"{rev or 'HEAD'}:{path}", path]
@@ -2025,7 +2031,7 @@ def cmd_merge(args, opt):
     elif len(args) == 3:
         args = [args[1], *args]
     else:
-        raise Fail("usage: lv merge BASE.vi OURS.vi THEIRS.vi [-o M.vi], or lv merge X.vi while git has X.vi in conflict")
+        raise Usage("wrong number of files")
     with _versions(*args) as (here, base, ours, theirs):
         v = win(opt["-o"]) if "-o" in opt else here
         if here.read_bytes() != ours.read_bytes() and v == here:
@@ -2056,29 +2062,76 @@ def cmd_merge(args, opt):
     return 1
 
 
-def main(argv):
-    sys.stdout.reconfigure(encoding="utf8")
-    _full_speed()
-    if not argv or argv[0] in ("-h", "--help") or f"cmd_{argv[0]}" not in globals():
-        print(__doc__.strip())
-        return 0 if argv and argv[0] in ("-h", "--help") else 2
-    opt, args, rest = {}, [], argv[1:]
+class Command(NamedTuple):
+    run: Callable                  # (arguments, options) -> exit code, or None for 0
+    values: tuple[str, ...] = ()   # the options that take a value
+    flags: tuple[str, ...] = ()    # the options that do not
+    least: int = 1                 # arguments
+
+
+# Every command and all that it takes: main refuses the rest, as an option that is dropped in silence looks like one that worked.
+COMMANDS = {
+    "read": Command(cmd_read, ("-o", "--under"), ("--outline",)),
+    "write": Command(cmd_write, (), ("--replace", "--no-check", "--relayout"), 2),
+    "check": Command(cmd_check),
+    "run": Command(cmd_run, ("--seconds", "--probe", "--png", "--data")),
+    "see": Command(cmd_see, ("-o", "--under", "--mark", "--since"), ("--diagram", "--changed")),
+    "layout": Command(cmd_layout, ("-o",)),
+    "refresh": Command(cmd_refresh, (), ("--discard", "--cache"), 0),
+    "find": Command(cmd_find),
+    "grep": Command(cmd_grep, (), ("--files",)),
+    "diff": Command(cmd_diff),
+    "merge": Command(cmd_merge, ("-o",)),
+    "_texts": Command(cmd__texts, (), (), 2),
+}
+
+
+def _parse(command, argv):
+    """(arguments, options) of a command line. --probe may come more than once: its value is a list."""
+    opt, args, rest = {}, [], list(argv)
     while rest:
         a = rest.pop(0)
-        if a in ("-o", "--under", "--mark", "--since", "--seconds", "--png", "--data", "--probe"):
+        if a in command.values:
             if not rest:
-                print(f"{a} needs a value")
-                return 2
+                raise Usage(f"{a} needs a value")
             if a == "--probe":
                 opt.setdefault(a, []).append(rest.pop(0))
             else:
                 opt[a] = rest.pop(0)
-        elif a.startswith("--"):
+        elif a in command.flags:
             opt[a] = True
+        elif a.startswith("--") or a == "-o":
+            raise Usage(f"no option {a}")
         else:
             args.append(a)
+    if len(args) < command.least:
+        raise Usage("too few arguments")
+    return args, opt
+
+
+def _usage(name):
+    """The lines about one command in the text at the top of this file."""
+    found = re.search(rf"^  lv {name}\b.*\n(?:   .*\n)*", __doc__, re.M)
+    return found[0].rstrip() if found else ""
+
+
+def main(argv):
+    sys.stdout.reconfigure(encoding="utf8")
+    _full_speed()
+    name, *rest = argv or [""]
+    if not (command := COMMANDS.get(name)):
+        if name and name not in ("-h", "--help"):
+            print(f"no command {name}\n")
+        print(__doc__.strip())
+        return 0 if name in ("-h", "--help") else 2
+    if {"-h", "--help"} & set(rest):
+        print(_usage(name))
+        return 0
     try:
-        return globals()[f"cmd_{argv[0]}"](args, opt) or 0
+        return command.run(*_parse(command, rest)) or 0
+    except Usage as e:
+        print(f"lv {name}: {e}. Nothing is done.\n{_usage(name)}")
+        return 2
     except (Fail, ValueError, OSError, ET.ParseError) as e:
         print(e)
         return 1
