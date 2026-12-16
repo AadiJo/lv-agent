@@ -12,7 +12,7 @@ on by the room the new code takes, as Ctrl+drag does, and a structure that grows
 What the text does not hold stays as it was too: the look of controls, constants and labels, typedefs, decorations, pictures, the
 pages of a tab control, the icon, the window and the VI properties.
 
-Rectangles are (top, left, bottom, right), as in the file, relative to the diagram that holds the object.
+Rectangles are lvdiagram.Box, relative to the diagram that holds the object.
 """
 import copy
 import json
@@ -22,26 +22,18 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import lvfile  # first: it sets the path to the engine
+from lvdiagram import Heap, hits, put, rect
 from lvfile import Fail, opened
 from lvtext import Full
+from lvwire import bend, stretch
 import harvest_parts
 import lvheap
-import wire_route
-import wire_tree
 
 GAP = 24        # between a new object and its neighbours
 EDGE = 12       # between an object and its structure's border
 
 SOURCES = "Constant", "FixedConst", "Control"
 DRAWN = "cosm", "multiCosm", "bigMultiCosm"                   # pictures, frames and lines
-
-
-def rect(e, tag="bounds"):
-    return lvheap.parse_bounds(e.findtext(tag))
-
-
-def put(e, r, tag="bounds"):
-    e.find(tag).text = lvheap.fmt_bounds(r)
 
 
 def linked(e):
@@ -58,61 +50,7 @@ def bare(tree):
     return out
 
 
-def hits(a, b, gap=0):
-    return a[0] < b[2] + gap and b[0] < a[2] + gap and a[1] < b[3] + gap and b[1] < a[3] + gap
-
-
 AUTO_GROW = 0x10000000                                        # in a structure's objFlags
-
-
-class Heap:
-    """Lookups in a block diagram heap that the old and the new VI both need."""
-
-    def __init__(self, bd, absolute=()):
-        self.bd = bd
-        self.geo = wire_route.Geometry(bd, absolute)
-        self.full = {}
-        for e in bd.iter():
-            if e.get("uid") and (e.get("uid") not in self.full or len(e) > len(self.full[e.get("uid")])):
-                self.full[e.get("uid")] = e
-        self.home = {}                                        # uid -> (its diagram, where that starts, in whole-diagram pixels)
-        self._homes(bd, None, (0, 0), (0, 0))
-
-    @classmethod
-    def of(cls, vi):
-        with opened(vi) as f:
-            return cls(f.diagram)
-
-    def _homes(self, e, diag, at, inner):
-        """`at` is where diag starts, `inner` where a diagram inside e would. (An sRN has that too, but a case frame
-        not on show keeps old numbers.)"""
-        if e.get("class") == "diag":
-            diag, at = e, inner
-        elif e.find("bounds") is not None and (e.find("diagramList") is not None or e.find("sequenceList") is not None):
-            r = rect(e)
-            inner = inner[0] + r[0], inner[1] + r[1]
-        for c in e:
-            if self.full.get(c.get("uid")) is c:
-                self.home[c.get("uid")] = (diag, at)
-            self._homes(c, diag, at, inner)
-
-    def dco(self, term):
-        d = self.full[term].find("dco") if term in self.full else None
-        if d is not None and d.find("termBounds") is None:
-            d = self.full.get(d.get("uid"))
-        return d if d is not None and d.find("termBounds") is not None else None
-
-    def fixed(self, s):
-        """The terminals a structure has once or twice: (class, is output) -> dco."""
-        own = [t.find("dco") for t in s.find("termList")] if s.find("termList") is not None else []
-        own += [s.find("loopIndexDCO"), s.find("loopTestDCO")]
-        out = {}
-        for d in own:
-            d = self.full.get(d.get("uid")) if d is not None else None
-            if d is not None and d.find("termBounds") is not None and d.get("class") in (
-                    "lMax", "lCnt", "lTst", "caseSel", "parForWorkers", "eventTimeOut", "eventDynDCO"):
-                out[d.get("class"), int(d.findtext("objFlags") or 0) & 1] = d
-        return out
 
 
 def compose(text: Full, vi: Path, old: Path, wishes=None, relayout=False) -> tuple[str, list[str]]:
@@ -1276,128 +1214,3 @@ class Keep:
             else:
                 return order, off
         return None
-
-
-def stretch(table, ends, axis, line, by, held=()):
-    """A wire after a push: what is at or past `line` on `axis` (0 down, 1 right) moved on by `by`, so each piece that
-    crosses the line is that much longer. `ends` are the wire's old hotpoints (y, x), the source first. The ends
-    numbered in `held` stay where they are, and so does what the wire has level with them.
-    Returns (the ends, the table) as they are now, or None for a wire that it cannot lead to those ends."""
-    raw = bytes.fromhex(table or "")
-    now = [tuple(v + by * (k == axis and v >= line and i not in held) for k, v in enumerate(p)) for i, p in enumerate(ends)]
-    pack = lambda sizes: b"".join(bytes([v]) if v < 255 else bytes([255, v >> 8, v & 255]) for v in sizes)
-    step = lambda p, d, size: (p[0] + d[0] * size, p[1] + d[1] * size)
-    spot, pieces, last = [ends[0]], [], {}                    # joints; (from, to, direction, length); joint -> end
-    if len(ends) == 2:                                        # [n] [start] [n-2 turns] [n-2 lengths]: the last is not written
-        if len(raw) < 2 or raw[0] < 2:                        # one straight piece: it gets longer, or goes along whole
-            along = abs(ends[0][1 - axis] - ends[1][1 - axis]) <= 2
-            return (now, table) if along or now[0][axis] - ends[0][axis] == now[1][axis] - ends[1][axis] else None
-        n, flat = raw[0], raw[1] in (2, 8)
-        back = [raw[1] in (1, 2)] + [b == 1 for b in raw[2:n]]
-        sizes = lengths(raw[n:])
-        if len(back) != n - 1 or len(sizes) != n - 2:
-            return None
-        for i in range(n - 1):
-            d = (0, -1 if back[i] else 1) if (i % 2 == 0) == flat else (-1 if back[i] else 1, 0)
-            size = sizes[i] if i < n - 2 else abs(ends[1][0] - spot[-1][0]) + abs(ends[1][1] - spot[-1][1])
-            pieces.append((i, i + 1, d, size))
-            spot.append(step(spot[-1], d, size))
-        head = raw[:n]
-    else:                                                     # a tree, read as wire_tree.walk reads it
-        read = wire_tree.parse(table or "")
-        if not read or read[2] is None:
-            return None
-        n, codes, sizes, mask, marks = read
-        first = wire_tree.starting(mask)
-        j, d, stack = 0, first[0], [(0, first[1:])] if len(first) > 1 else []
-        for joint, code in enumerate(codes + [None]):
-            if joint >= len(sizes):
-                return None
-            pieces.append((j, len(spot), d, sizes[joint]))
-            spot.append(step(spot[j], d, sizes[joint]))
-            j = len(spot) - 1
-            if code is not None and joint in marks or code in (None, 3):
-                last[j] = None
-            if code == 3:
-                while stack and not stack[-1][1]:
-                    stack.pop()
-                if not stack:
-                    return None
-                j, dirs = stack[-1]
-                d = dirs.pop(0)
-            elif code in wire_tree.BRANCH:
-                dirs = wire_tree.leaving(code, d)
-                d = dirs.pop(0)
-                stack.append((j, dirs))
-            elif code in (0, 1):
-                d = ((1, 0) if code == 0 else (-1, 0)) if d[1] else ((0, 1) if code == 0 else (0, -1))
-            elif code not in (None, 2):
-                return None
-        if len(pieces) != len(sizes) or len(last) != len(ends) - 1:
-            return None
-        head = raw[:len(raw) - len(pack(sizes))]
-    for j in last if len(ends) > 2 else [len(spot) - 1]:     # which end each one is
-        end = [i for i in range(1, len(ends)) if abs(spot[j][0] - ends[i][0]) + abs(spot[j][1] - ends[i][1]) <= 2 and i not in last.values()]
-        if not end:
-            return None
-        last[j] = end[0]
-    past = [p[axis] >= line for p in spot]
-    stay = {j for j, i in last.items() if i in held} | ({0} if 0 in held else set())
-    while stay:                                               # what is level with an end that stays, stays
-        j = stay.pop()
-        if past[j]:
-            past[j] = False
-            stay |= {b if a == j else a for a, b, d, _ in pieces if j in (a, b) and not d[axis]}
-    out = [size + by * d[axis] * (past[b] - past[a]) for a, b, d, size in pieces]
-    if min(out, default=1) < 1:
-        return None
-    spot[0] = now[0]
-    for (a, b, d, _), size in zip(pieces, out):
-        spot[b] = step(spot[a], d, size)
-    if any(abs(spot[j][0] - now[i][0]) + abs(spot[j][1] - now[i][1]) > 2 for j, i in last.items()):
-        return None
-    return now, (head + pack(out[:len(sizes)])).hex().upper()
-
-
-def lengths(raw):
-    """The lengths at the end of a wire table: one byte each, FF and two bytes from 255 on."""
-    sizes, i = [], 0
-    while i < len(raw):
-        if raw[i] == 255:
-            sizes.append(raw[i + 1] << 8 | raw[i + 2])
-            i += 3
-        else:
-            sizes.append(raw[i])
-            i += 1
-    return sizes
-
-
-def bend(table, dy, dx, first=False):
-    """A two-ended wire table whose far end moved by (dy, dx), the corners kept: the last piece that way takes it up,
-    or the first one with `first`, which is how a start that moved by (-dy, -dx) is told.
-    None when it needs other corners."""
-    raw = bytes.fromhex(table or "")
-    if len(raw) < 2 or raw[0] < 2:
-        return None
-    n, start = raw[0], raw[1]
-    flat = start in (2, 8)
-    back = [start in (1, 2)] + [b == 1 for b in raw[2:n]]
-    sizes = lengths(raw[n:])
-    if len(back) != n - 1 or len(sizes) != n - 2:
-        return None
-    for d, level in ((dx, True), (dy, False)):
-        if not d:
-            continue
-        own = [k for k in range(n - 1) if (k % 2 == 0) == (flat == level)]
-        if not own:
-            return None
-        k = own[0] if first else own[-1]
-        if k == n - 2:                                        # the last piece's length is not written
-            continue
-        sizes[k] += -d if back[k] else d
-        if sizes[k] < 1:
-            return None
-    out = bytes([n, start]) + bytes(int(b) for b in back[1:])
-    for v in sizes:
-        out += bytes([v]) if v < 255 else bytes([255, v >> 8, v & 255])
-    return out.hex().upper()

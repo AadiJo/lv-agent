@@ -3,22 +3,24 @@
 A wire is named as in the text: by its source, `uid` or `uid.output`. Points are absolute diagram pixels.
 """
 import xml.etree.ElementTree as ET
+from collections.abc import Collection
 from dataclasses import dataclass, field
+from pathlib import Path
 
-import lvkeep
+import lvdiagram
+import lvwire
+from lvdiagram import Box, Geometry
 from lvfile import opened
 
-N, S, W, E = (0, -1), (0, 1), (-1, 0), (1, 0)
-START = {N: 1, W: 2, S: 4, E: 8}
-OVER = 2        # pixels that two things may share before it counts as an overlap
-BORDER = 8      # pixels that an object may lie on its structure's border: that is as wide as the border, nothing is cut off
+OVER = lvwire.THICK    # pixels that two things may share before it counts as an overlap: a wire's own line is over that
+BORDER = 8             # pixels that an object may lie on its structure's border: that is as wide as the border, nothing is cut off
 
 
 @dataclass
 class Wire:
     uid: int
     name: str
-    sinks: list
+    sinks: list[str]
 
 
 @dataclass
@@ -26,11 +28,11 @@ class Scene:
     """The elements of the text with the uids that LabVIEW knows them by on the diagram."""
     root: ET.Element
     diagram: int                                    # uid of the root diagram
-    terminal: dict = field(default_factory=dict)    # uid of a control -> uid of its terminal
-    wires: list = field(default_factory=list)
+    terminal: dict[str, int] = field(default_factory=dict)    # uid of a control -> uid of its terminal
+    wires: list[Wire] = field(default_factory=list)
 
 
-def scene(vi):
+def scene(vi: Path) -> Scene:
     import vi2aixml
     with opened(vi) as f:
         r = f.reader()
@@ -52,102 +54,7 @@ def scene(vi):
     return s
 
 
-def paths(joints):
-    """Corners of a wire from its source to each end, out of the numbers of LabVIEW's Joints[]: x, y, kind, links and
-    the index of the next joint up, down, left and right. A later path starts at the branch point it leaves from."""
-    js = [joints[i:i + 8] for i in range(0, len(joints), 8)]
-    if not js:
-        return []
-    out, seen = [], set()
-
-    def go(i, line):
-        seen.add(i)
-        line.append(tuple(js[i][:2]))
-        rest = [n for n in js[i][4:] if n >= 0 and n not in seen]
-        ends = not rest or i and js[i][2]                     # a wire can run on through a terminal
-        if ends:
-            out.append(line)
-        for k, n in enumerate(rest):
-            go(n, line if k == 0 and not ends else [tuple(js[i][:2])])
-    go(0, [])
-    return [[p for k, p in enumerate(l) if k in (0, len(l) - 1) or not _straight(l[k - 1], p, l[k + 1])] for l in out]
-
-
-def _straight(a, b, c):
-    return a[0] == b[0] == c[0] or a[1] == b[1] == c[1]
-
-
-def through(src, corners, end):
-    """The right-angled line from src through the corners to end. It leaves and arrives level where it can."""
-    line = [src]
-    for p in corners:
-        if p[0] != line[-1][0] and p[1] != line[-1][1]:
-            line.append((p[0], line[-1][1]))
-        line.append(p)
-    a, b = line[-1], end
-    if a[0] != b[0] and a[1] != b[1]:
-        if len(line) > 1 and line[-2][0] == a[0]:  # it came vertically: level, vertical, level
-            mid = (a[0] + b[0]) // 2
-            line += [(mid, a[1]), (mid, b[1])]
-        else:
-            line.append((a[0], b[1]))
-    line.append(b)
-    line = [p for k, p in enumerate(line) if k == 0 or p != line[k - 1]]
-    k = 1
-    while k < len(line) - 1:
-        if _straight(*line[k - 1:k + 2]):
-            del line[k]
-        else:
-            k += 1
-    return line
-
-
-def two_ended(line):
-    """The wire table of one line: joints, first direction, then a direction and a length per middle segment."""
-    size = lambda a, b: abs(a[0] - b[0]) + abs(a[1] - b[1])
-    num = lambda v: f"{v:02X}" if v < 255 else f"FF{v:04X}"
-    steps = list(zip(line, line[1:]))
-    way = [((b[0] > a[0]) - (b[0] < a[0]), (b[1] > a[1]) - (b[1] < a[1])) for a, b in steps]
-    return (f"{len(line):02X}{START[way[0]]:02X}" + "".join("01" if d in (N, W) else "00" for d in way[1:])
-            + "".join(num(size(*s)) for s in steps[:-1]))
-
-
-def table(src, ends, corners):
-    """The wire table from src to its ends. One number: the column of the vertical part, any wire. Points: one end only."""
-    import wire_tree
-    if len(ends) == 1:
-        if isinstance(corners, int):
-            corners = [(corners, src[1]), (corners, ends[0][1])]
-        return two_ended(through(src, corners, ends[0]))
-    if not isinstance(corners, int):
-        raise ValueError("a wire with several ends takes one number, the x of its vertical part")
-    t = wire_tree.encode([(y - src[1], x - src[0]) for x, y in ends], corners - src[0])
-    if not t:
-        left, right = src[0] + 1, min(x for x, _ in ends) - 1
-        raise ValueError(f"x={corners} does not work, " + (f"it can be {left} to {right}" if left <= right else "an end lies left of the source. Use the automatic route"))
-    return t
-
-
-def _overshoots(lines):
-    """Whether a wire from left to right runs past its last end, or back past its source."""
-    left, right = lines[0][0][0], [l[-1][0] for l in lines]
-    xs = [x for l in lines for x, _ in l]
-    return left < min(right) and (max(xs) > max(right) or min(xs) < left)
-
-
-def detour(before, after):
-    """LabVIEW's make-space sends some wires past their target and back. For such a wire, its source, its ends and the
-    column that keeps the old distance from the vertical part to the first end. None for a wire that is fine."""
-    old, new = paths(before), paths(after)
-    if not (old and new and _overshoots(new)) or _overshoots(old):
-        return None
-    src, ends = new[0][0], [l[-1] for l in new]
-    end, near = old[0][-1][0], min(x for x, _ in ends)
-    col = next((x for (x, _), (x2, _) in reversed(list(zip(old[0], old[0][1:]))) if x == x2), (old[0][0][0] + end) // 2)
-    return src, ends, min(max(ends[0][0] - (end - col), src[0] + 1), near - 1)
-
-
-def set_tables(vi, tables):
+def set_tables(vi: Path, tables: dict[int, str]) -> None:
     """Write wire tables, by signal uid, into the VI."""
     with opened(vi) as f:
         for s in f.diagram.iter("SL__arrayElement"):
@@ -158,10 +65,10 @@ def set_tables(vi, tables):
 
 @dataclass
 class Room:
-    """One diagram: what is on it, as (uid, name, box), and its wires. Boxes are as in lvkeep: (top, left, bottom, right)."""
-    walls: tuple | None                             # the box of its structure, None for the whole diagram
-    things: list = field(default_factory=list)
-    wires: list = field(default_factory=list)       # (Wire, the uids of its ends and of the structures around them)
+    """One diagram: what is on it, as (uid, name, box), and its wires."""
+    walls: Box | None                               # the box of its structure, None for the whole diagram
+    things: list[tuple[str, str, Box]] = field(default_factory=list)
+    wires: list[tuple[Wire, set[str]]] = field(default_factory=list)  # (Wire, the uids of its ends and of the structures around them)
     diagram: str = ""                               # the uid of the diagram in the heap
 
 
@@ -169,20 +76,19 @@ def _name(e):
     return "Comment" if e.tag == "FreeLabel" else e.get("_name") or e.get("target") or e.tag
 
 
-def rooms(vi, s, at):
+def rooms(vi: Path, s: Scene, at: Geometry) -> Collection[Room]:
     """`s` and `at` are the scene and LabVIEW's geometry of the VI."""
-    heap = lvkeep.Heap.of(vi)
+    heap = lvdiagram.Heap.of(vi)
     names = {e.get("uid"): e for e in s.root.iter() if e.get("uid")}
     up = {c: e for e in s.root.iter() for c in e}
-    box = lambda x, y, w, h: (y, x, y + h, x + w)
     holder = {d.get("uid"): e.get("uid") for e in heap.full.values() for d in e.findall("diagramList/*")}
     out = {}
 
     def room(uid):
         d = heap.home[uid][0].get("uid")
         if d not in out:
-            got = at.get(int(holder.get(d, -1)), (0, 0, 0, 0))
-            out[d] = Room(box(*got[:4]) if got[2] else None, diagram=d)
+            got = at.get(int(holder.get(d, -1)))
+            out[d] = Room(got.box if got and got.width else None, diagram=d)
         return out[d]
 
     for u, e in names.items():
@@ -191,15 +97,15 @@ def rooms(vi, s, at):
             continue                                          # a tunnel or a frame, part of its structure
         x, y, w, t = at[int(h.get("uid"))][:4]
         if u in s.terminal:                                   # LabVIEW counts the name in, whichever side it is on
-            top, left, bottom, right = lvkeep.rect(h)
+            top, left, bottom, right = lvdiagram.rect(h)
             t, w = bottom - top, right - left
         what = _name(e)
         things = room(h.get("uid")).things
-        things.append((u, f"{what} #{u}", box(x, y, w, t)))
+        things.append((u, f"{what} #{u}", Box(y, x, y + t, x + w)))
         label = h.find("label")
         if e.tag != "FreeLabel" and label is not None and label.find("bounds") is not None and not int(label.findtext("objFlags") or 0) & 8:
-            a, b, c, d = lvkeep.rect(label)
-            things.append((u, f"the label of {what} #{u}", (y + a, x + b, y + c, x + d)))
+            a, b, c, d = lvdiagram.rect(label)
+            things.append((u, f"the label of {what} #{u}", Box(y + a, x + b, y + c, x + d)))
 
     def whole(u):
         e = names.get(u)
@@ -211,61 +117,54 @@ def rooms(vi, s, at):
     return out.values()
 
 
-def overlaps(found, at):
+def overlaps(found: Collection[Room], at: Geometry) -> dict[tuple[str, str], str]:
     """What lies on top of what: wires that run behind an object they are not wired to, objects that cover each other.
     Returns (the two) -> the sentence."""
     out = {}
     for room in found:
         for k, (u, name, box) in enumerate(room.things):
             for u2, name2, box2 in room.things[:k]:
-                if u != u2 and lvkeep.hits(box, box2, -OVER):
+                if u != u2 and lvdiagram.hits(box, box2, -OVER):
                     out.setdefault((u, u2), f"{name} covers {name2}")
             for w, ends in room.wires:
-                if u not in ends and any(lvkeep.hits(box, p, -OVER) for p in pieces(at[w.uid][4])):
+                if u not in ends and any(lvdiagram.hits(box, p, -OVER) for p in lvwire.pieces(at[w.uid].joints)):
                     out.setdefault((w.name, u), f"wire {w.name} runs behind {name}")
     return out
 
 
-def free_comments(found, s, at):
+def free_comments(found: Collection[Room], s: Scene, at: Geometry) -> dict[str, tuple[int, int]]:
     """Where to put the comments that lie on something, uid -> (x, y): above all the code, or in a structure at the
     nearest free spot. One that fits nowhere is left out."""
     comments, out = {e.get("uid") for e in s.root.iter("FreeLabel")}, {}
     for room in found:
         busy = [t[2] for t in room.things if t[0] not in comments]
-        busy += [p for w, _ in room.wires for p in pieces(at[w.uid][4])]
+        busy += [p for w, _ in room.wires for p in lvwire.pieces(at[w.uid].joints)]
         for u, _, box in room.things:
             if u not in comments:
                 continue
             h, w = box[2] - box[0], box[3] - box[1]
-            if any(lvkeep.hits(box, b) for b in busy):
+            if any(lvdiagram.hits(box, b) for b in busy):
                 if room.walls:
                     t, l, b, r = room.walls
                     spots = [(y, x) for y in range(t + 24, b - h - 12, 6) for x in range(l + 12, r - w - 12, 6)]
                     spots.sort(key=lambda p: abs(p[0] - box[0]) + abs(p[1] - box[1]))
                 else:
                     spots = [(min(b[0] for b in busy) - h - 12, min(b[1] for b in busy))]
-                spot = next(((y, x) for y, x in spots if not any(lvkeep.hits((y, x, y + h, x + w), b, 4) for b in busy)), None)
+                spot = next(((y, x) for y, x in spots if not any(lvdiagram.hits((y, x, y + h, x + w), b, 4) for b in busy)), None)
                 if not spot:
                     continue
                 out[u] = spot[1], spot[0]
-                box = (*spot, spot[0] + h, spot[1] + w)
+                box = lvdiagram.Box(spot[0], spot[1], spot[0] + h, spot[1] + w)
             busy.append(box)
     return out
 
 
-def pieces(joints):
-    """The straight pieces of a wire as rectangles, as thick as `hits` needs to see them at all."""
-    for line in paths(joints):
-        for (x, y), (x2, y2) in zip(line, line[1:]):
-            yield min(y, y2) - OVER, min(x, x2) - OVER, max(y, y2) + OVER, max(x, x2) + OVER
-
-
-def controls(s):
+def controls(s: Scene) -> list[ET.Element]:
     """The elements on the front panel."""
     return [e for e in s.root.iter() if e.tag in ("Control", "Indicator") and (e.get("uid") or "").isdigit()]
 
 
-def panel(s, at):
+def panel(s: Scene, at: Geometry) -> tuple[dict[str, tuple[int, int]], tuple[int, int]]:
     """A front panel in columns, for a new VI: controls, then indicators, then graphs and other big ones, in the order of
     the text, the error clusters in a row below. `at` is for controls that were all moved to (0, 0): LabVIEW puts the box
     with the value there, so the label and an array's index lie at negative places. The boxes line up.
@@ -306,10 +205,10 @@ def panel(s, at):
     return spots, (max([b[3] for b in boxes], default=0) + edge, max([b[2] for b in boxes], default=0) + edge)
 
 
-def outside(vi, s):
+def outside(vi: Path, s: Scene) -> dict[str, tuple[str, bool]]:
     """The objects that are not, or not all, inside the box of the structure that holds them, so that the diagram cuts
     them off. `s` is the scene of the VI. Returns uid -> (the sentence, nothing of it can be seen)."""
-    heap, out = lvkeep.Heap.of(vi), {}
+    heap, out = lvdiagram.Heap.of(vi), {}
     holder = {d.get("uid"): e for e in heap.full.values() if e.find("bounds") is not None for d in e.findall("diagramList/*")}
     names = {e.get("uid"): _name(e) for e in s.root.iter() if e.get("uid")}
     for u, name in names.items():
@@ -319,10 +218,10 @@ def outside(vi, s):
         around = holder.get(heap.home[h.get("uid")][0].get("uid"))
         if around is None:
             continue
-        box, (top, left, bottom, right) = lvkeep.rect(h), lvkeep.rect(around)
+        box, (top, left, bottom, right) = lvdiagram.rect(h), lvdiagram.rect(around)
         walls = 0, 0, bottom - top, right - left
         if any((v - w) * d > BORDER for v, w, d in zip(box, walls, (-1, -1, 1, 1))):
-            hidden = not lvkeep.hits(box, walls)
+            hidden = not lvdiagram.hits(box, walls)
             where = f"{names.get(around.get('uid'), 'structure')} #{around.get('uid')}"
             out[u] = f"{name} #{u} {'lies outside' if hidden else 'sticks out of'} {where}" + (", so nobody can see it" if hidden else ""), hidden
     return out

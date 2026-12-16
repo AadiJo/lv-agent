@@ -25,11 +25,9 @@ from typing import Any, NamedTuple
 import lvfile
 import lvlayout
 import lvtext
+from lvdiagram import Geometry, Placed
 from lvfile import CACHE, HERE, Fail, working_copy
 from lvtext import Compact
-
-
-Geometry = dict[int, tuple[int, int, int, int, list[int]]]  # uid -> x, y, width, height, the joints of a wire
 
 
 class Loaded(NamedTuple):
@@ -239,7 +237,7 @@ class Session:
 
         def go(app):
             got = _ask(place or app, helper, {"path": str(vi), "uids": uids}, "position", "size", "joints", "error")
-            return {u: (*p, *s, [int(n) for n in re.findall(r"<Val>(-?\d+)</Val>", j)]) if not e[0] else (0, 0, 0, 0, [])
+            return {u: Placed(p[0], p[1], s[0], s[1], [int(n) for n in re.findall(r"<Val>(-?\d+)</Val>", j)]) if not e[0] else Placed(0, 0, 0, 0, [])
                     for u, p, s, j, e in zip(uids, *got)}
         return self._call(go)
 

@@ -1,7 +1,7 @@
 """A picture of a piece of a block diagram, with a red box around what matters in it."""
 from pathlib import Path
 
-import lvkeep
+import lvdiagram
 import lvlayout
 from lvfile import opened, working_copy
 from lvsession import Session
@@ -21,7 +21,7 @@ def piece(vi: Path, uids: list[str], marks: list[str], to: Path) -> tuple[str | 
             return None, notes
         with Session() as lv:
             lv.see(copy, diagram=to)
-            joints = [a[4] for a in lv.geometry(copy, wires).values()] if wires else []
+            joints = [a.joints for a in lv.geometry(copy, wires).values()] if wires else []
             lv.release()
     # the picture starts where the first object or wire does, a wire is drawn with 3 px around it. Comments that
     # LabVIEW does not print take room in the picture of one VI and none in another: the picture's size tells which
@@ -41,14 +41,14 @@ def piece(vi: Path, uids: list[str], marks: list[str], to: Path) -> tuple[str | 
         if crop and crop[0] < crop[2] and crop[1] < crop[3]:
             # an object that the edge would cut a little off comes in whole
             box = (crop[1] + top, crop[0] + left, crop[3] + top, crop[2] + left)
-            cut = [r for r in drawn if lvkeep.hits(r, box) and max(box[0] - r[0], box[1] - r[1], r[2] - box[2], r[3] - box[3]) <= 48]
+            cut = [r for r in drawn if lvdiagram.hits(r, box) and max(box[0] - r[0], box[1] - r[1], r[2] - box[2], r[3] - box[3]) <= 48]
             crop = (max(0, min([crop[0]] + [r[1] - left - 6 for r in cut])), max(0, min([crop[1]] + [r[0] - top - 6 for r in cut])),
                     min(im.width, max([crop[2]] + [r[3] - left + 6 for r in cut])), min(im.height, max([crop[3]] + [r[2] - top + 6 for r in cut])))
         if crop and (crop[0] >= crop[2] or crop[1] >= crop[3]):
             notes.append("the piece was not found in the picture, this is the whole diagram")
         elif crop:
             im = im.crop(crop)
-            marks = [u for u in marks if u in found and lvkeep.hits(found[u][0], (crop[1] + top, crop[0] + left, crop[3] + top, crop[2] + left))]
+            marks = [u for u in marks if u in found and lvdiagram.hits(found[u][0], (crop[1] + top, crop[0] + left, crop[3] + top, crop[2] + left))]
         im.save(to)
         size = im.size
     if hidden:
@@ -68,7 +68,7 @@ def _show(vi, uids):
     s = lvlayout.scene(vi)
     with opened(vi) as f:
         diagram = f.diagram
-        heap = lvkeep.Heap(diagram)
+        heap = lvdiagram.Heap(diagram)
         up = {heap.full[c.get("uid")]: e for e in heap.full.values() for c in _under(e, heap.full)}
         found, hidden, front, unprinted = {}, [], {}, []
         for uid in uids:
@@ -90,7 +90,7 @@ def _show(vi, uids):
             front |= turn
             if target.get("class") == "diag":
                 target = up[target]
-            r, (y, x) = tuple(lvkeep.rect(target)), heap.home[target.get("uid")][1]
+            r, (y, x) = lvdiagram.rect(target), heap.home[target.get("uid")][1]
             if target.get("class") == "label" and r != _box(r):
                 unprinted.append(uid)                         # a comment with an arrow handle and corners swapped
                 continue
@@ -128,7 +128,7 @@ def _drawn(heap, root):
         label = e.get("class") == "label"
         if e.find("bounds") is None or label and int(e.findtext("objFlags") or 0) & 8:
             return                                            # a hidden label
-        t, l, b, r = lvkeep.rect(e)
+        t, l, b, r = lvdiagram.rect(e)
         if label and (t, l, b, r) != _box((t, l, b, r)):
             t, l, b, r = _box((t, l, b, r))
             unseen.append((y + t, x + l, y + b, x + r))

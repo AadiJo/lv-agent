@@ -8,9 +8,11 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import lvfile
+import lvdiagram
 import lvkeep
 import lvlayout
 import lvtext
+import lvwire
 from lvfile import CannotRepack, Fail, opened
 from lvsession import Session
 from lvswap import Replacement
@@ -103,17 +105,17 @@ def layout(v: Path, ops: list[str], png: Path | None = None) -> list[str]:
             at = lv.geometry(r.draft, spaced or [w.uid for w, _ in through])
             again = []
             for u in {*spaced} - {w.uid for w, _ in through}:
-                if bad := lvlayout.detour(old[u][4], at[u][4]):
+                if bad := lvwire.detour(old[u].joints, at[u].joints):
                     try:
-                        want[u] = lvlayout.table(*bad)
+                        want[u] = lvwire.table(*bad)
                     except ValueError:
                         again.append(("route", {"uid": u}))
             if again:
                 lv.arrange(r.draft, again)
             for w, corners in through:
-                lines = lvlayout.paths(at[w.uid][4])
+                lines = lvwire.paths(at[w.uid].joints)
                 try:
-                    want[w.uid] = lvlayout.table(lines[0][0], [l[-1] for l in lines], corners)
+                    want[w.uid] = lvwire.table(lines[0][0], [l[-1] for l in lines], corners)
                 except ValueError as e:
                     raise Fail(f"route {w.name}: {e}. Nothing written.") from None
         if want:
@@ -299,7 +301,7 @@ def _spots(lv, vi, added):
     None when a diagram is empty or has no room: the caller then rebuilds, and that grows the structure."""
     from collections import Counter
     s, at = lv.layout(vi)
-    heap = lvkeep.Heap.of(vi)
+    heap = lvdiagram.Heap.of(vi)
     known = lambda u: heap.full.get(str(s.terminal.get(u, u)))
     rooms = {r.diagram: r for r in lvlayout.rooms(vi, s, at)}
     holder = {d.get("uid"): e.get("uid") for e in heap.full.values() for d in e.findall("diagramList/*")}
@@ -332,14 +334,14 @@ def _spots(lv, vi, added):
             if not room:
                 return None
             if d not in busy:
-                busy[d] = [t[2] for t in room.things] + [p for wire, _ in room.wires for p in lvlayout.pieces(at[wire.uid][4])]
+                busy[d] = [t[2] for t in room.things] + [p for wire, _ in room.wires for p in lvwire.pieces(at[wire.uid].joints)]
                 # LabVIEW's pixels count from elsewhere than the heap's: an object that has both says by how much
                 both = [known(u) for u, name, _ in room.things if not name.startswith("the label of")]
-                start[d] = Counter((at[int(o.get("uid"))][1] - lvkeep.rect(o)[0], at[int(o.get("uid"))][0] - lvkeep.rect(o)[1])
+                start[d] = Counter((at[int(o.get("uid"))].y - lvdiagram.rect(o).top, at[int(o.get("uid"))].x - lvdiagram.rect(o).left)
                                    for o in both).most_common(1)[0][0]
             inside = lambda y, x: not room.walls or (room.walls[0] + 24 <= y and room.walls[1] + 12 <= x
                                                     and y + h <= room.walls[2] - 12 and x + w <= room.walls[3] - 12)
-            free = lambda y, x: not any(lvkeep.hits((y, x, y + h, x + w), b, 4) for b in busy[d])
+            free = lambda y, x: not any(lvdiagram.hits((y, x, y + h, x + w), b, 4) for b in busy[d])
             if anchor:
                 t, l, b, r = anchor
                 steps = range(0, 246, 6)
@@ -349,7 +351,7 @@ def _spots(lv, vi, added):
                 def far(p):                                   # the gap to the object, then how far out of line with it
                     dy, dx = max(t - p[0] - h, p[0] - b, 0), max(l - p[1] - w, p[1] - r, 0)
                     return dy + dx + (abs(p[1] - l) if dx == 0 else abs(p[0] - t)) / 2 + (p[0] > t) + (32768 if below and p[0] < b else 0)
-                spots = sorted(((y, x) for y in ys for x in xs if inside(y, x) and not lvkeep.hits((y, x, y + h, x + w), anchor, 8)), key=far)
+                spots = sorted(((y, x) for y in ys for x in xs if inside(y, x) and not lvdiagram.hits((y, x, y + h, x + w), anchor, 8)), key=far)
                 spot = next((p for p in spots if free(*p)), None)
                 if not spots and d in holder and thing(heap.home[holder[d]][0].get("uid"), holder[d]):
                     note = f"the frame of #{el.get('near')} is too small for the comment, it is beside structure #{holder[d]}"
@@ -381,7 +383,7 @@ def _patch_comments(lv, vi, added, reworded, removed, out):
         return None
     did, notes, want = [], [n for *_, n in spots if n], {}
     with opened(vi) as f:
-        heap = lvkeep.Heap(f.diagram)
+        heap = lvdiagram.Heap(f.diagram)
         plane = {c: z for z in f.diagram.iter("zPlaneList") for c in z}
         uid = f.last_uid()
         text = lambda e: '"%s"' % lvheap.lv_text(aixml2vi.unescape(e.get("comment")))
@@ -389,11 +391,11 @@ def _patch_comments(lv, vi, added, reworded, removed, out):
             lab = heap.full.get(e.get("uid"))
             if lab is None or lab.find("textRec/text") is None or lab.find("bounds") is None:
                 return None
-            t, l, b, r = lvkeep.rect(lab)
+            t, l, b, r = lvdiagram.rect(lab)
             lab.find("textRec/text").text = text(e)
             if b > t and r > l:                               # any other box LabVIEW sizes to its text when it loads
                 h, w = _comment_size(e.get("comment"))
-                lvkeep.put(lab, (t, l, t + h, l + w))
+                lvdiagram.put(lab, (t, l, t + h, l + w))
             want[e.get("uid")] = e.get("comment")
         for u in removed:
             lab = heap.full.get(u)

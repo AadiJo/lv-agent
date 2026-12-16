@@ -147,6 +147,7 @@ def cmd_write(paths, opt):
 
 def _print_layout(vi, s, at):
     import lvlayout
+    import lvwire
     box = lambda u: "{},{} {}x{}".format(*at[u][:4]) if at.get(u, (0,) * 4)[2] else "?"
     panel = []
 
@@ -164,7 +165,7 @@ def _print_layout(vi, s, at):
     print("panel:", *panel, sep="\n")
     print("wires, source -> ends: corners from the source to each end")
     for w in s.wires:
-        print(f" {w.name} -> {' '.join(w.sinks)}: " + " | ".join(" ".join(f"{x},{y}" for x, y in l) for l in lvlayout.paths(at[w.uid][4])))
+        print(f" {w.name} -> {' '.join(w.sinks)}: " + " | ".join(" ".join(f"{x},{y}" for x, y in l) for l in lvwire.paths(at[w.uid].joints)))
     if over := lvlayout.overlaps(lvlayout.rooms(vi, s, at), at):
         print("overlaps:", *over.values(), sep="\n ")
     if out := lvlayout.outside(vi, s):
