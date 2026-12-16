@@ -316,11 +316,21 @@ def string_block_text(el):
     return eoln.join(one(c) for c in chunks)
 
 
+def _escapes(also):
+    """The str.translate table of NI's escaping: a backslash doubled, the control characters and
+    `also` as a backslash plus two hex digits."""
+    return {0x5C: "\\\\", **{c: "\\%02X" % c for c in (*range(0x20), *map(ord, also))}}
+
+
+_DESCRIPTION_ESCAPES = _escapes(",:")
+_VALUE_ESCAPES = _escapes(",]")
+
+
 def escape_description(s):
     """NI's escaping inside description=, counted over the cached exports: ',' and ':' and the
     control characters as a backslash plus two hex digits (909 \\2C, 163 \\3A, 866 \\0A on VI
     descriptions), a backslash DOUBLED, everything else raw - ']' included, unlike a value."""
-    return "".join("\\\\" if c == "\\" else ("\\%02X" % ord(c) if ord(c) < 0x20 or c in ",:" else c) for c in s)
+    return s.translate(_DESCRIPTION_ESCAPES)
 
 
 def escape_value(v):
@@ -329,7 +339,7 @@ def escape_value(v):
     A BACKSLASH is DOUBLED - this said `\\5C` until 2026-10-12, and NI's exports hold 0 values with
     `\\5C` against 100 with `\\\\` (76 paths `..\\\\lvcanvas.html`, 21 strings `[\\\\t\\\\n...`), which
     aixml2vi.unescape reads back as one backslash."""
-    return "".join("\\\\" if c == "\\" else ("\\%02X" % ord(c) if ord(c) < 0x20 or c in ",]" else c) for c in v)
+    return v.translate(_VALUE_ESCAPES)
 
 
 def fmt_float(v):
@@ -375,6 +385,10 @@ def _fmt_complex(re_, im):
     return "%s%s%si" % (fmt_float(re_), "" if t.startswith("-") else "+", t)
 
 
+# type -> its struct code, for the numbers an array holds one after the other
+_ARRAY_CODES = {"NumFloat64": ">d", "NumFloat32": ">f", **INT_FMT}
+
+
 def _flat_decode(tree, b, pos):
     """One flattened value -> (AIXML text, next position): the inverse of the composer's
     _flat - an array is an int32 size per dimension then its elements, a cluster its fields one
@@ -390,10 +404,19 @@ def _flat_decode(tree, b, pos):
         total = 1
         for n in sizes:
             total *= n
-        flat = []
-        for _ in range(total):
-            v, pos = _flat_decode(kids[0], b, pos)
-            flat.append(v)
+        of = kids[0].get("Type") or ""
+        code = _ARRAY_CODES.get("Num" + of[4:] if of.startswith("Unit") else of)
+        if code and total > 0:
+            # an array of plain numbers, at once: a saved graph holds tens of thousands
+            end = pos + total * struct.calcsize(code)
+            flat = [fmt_float(v) if code in ">d >f" else str(v)
+                    for v in struct.unpack(">%d%s" % (total, code[1]), b[pos:end])]
+            pos = end
+        else:
+            flat = []
+            for _ in range(total):
+                v, pos = _flat_decode(kids[0], b, pos)
+                flat.append(v)
 
         def nest(items, ds):
             if len(ds) == 1:
@@ -2287,17 +2310,12 @@ class Reader:
         if dd is None:
             return empty_value(tree)
         # pylabview renders DefaultData as MacRoman text with &#x..; escapes for unprintables
-        raw = dd.strip('"')
         out = bytearray()
-        i = 0
-        while i < len(raw):
-            if raw.startswith("&#x", i) and ";" in raw[i:i + 8]:
-                j = raw.index(";", i)
-                out.append(int(raw[i + 3:j], 16))
-                i = j + 1
+        for i, part in enumerate(re.split("&#x([^;]{0,4});", dd.strip('"'))):
+            if i % 2:
+                out.append(int(part, 16))
             else:
-                out.extend(raw[i].encode("mac_roman"))
-                i += 1
+                out += part.encode("mac_roman")
         return self.stored_value(tree, snap, out.hex(), what) or ""
 
     @staticmethod
