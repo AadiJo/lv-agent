@@ -22,10 +22,10 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
 
+import lvdiagram
 import lvfile
 import lvlayout
 import lvtext
-from lvdiagram import Geometry, Placed
 from lvfile import CACHE, HERE, Fail, working_copy
 from lvtext import Compact
 
@@ -64,6 +64,20 @@ def _labview_pids():
         more = kernel.Process32NextW(snap, ctypes.byref(e))
     kernel.CloseHandle(snap)
     return pids
+
+
+def _runs(pid) -> bool:
+    """Is this process a LabVIEW.exe? Asking about one takes nothing, the list of all takes 10 ms."""
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    if not (h := wintypes.HANDLE(kernel.OpenProcess(0x1000, False, pid))):  # PROCESS_QUERY_LIMITED_INFORMATION
+        return False
+    name, size, code = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024), wintypes.DWORD()
+    known = kernel.QueryFullProcessImageNameW(h, 0, name, ctypes.byref(size)) and kernel.GetExitCodeProcess(h, ctypes.byref(code))
+    kernel.CloseHandle(h)
+    return bool(known) and code.value == 259 and name.value.lower().endswith("\\labview.exe")  # STILL_ACTIVE
 
 
 def is_open() -> bool:
@@ -118,7 +132,7 @@ KEPT = 600  # seconds that it stays open after the last command
 
 def _started():
     """The LabVIEW that lv started, if it still runs."""
-    return set(map(int, STARTED.read_text().split())) & _labview_pids() if STARTED.exists() else set()
+    return set(filter(_runs, map(int, STARTED.read_text().split()))) if STARTED.exists() else set()
 
 
 def _lock(file) -> bool:
@@ -210,11 +224,12 @@ def _connect():
     sys.path[:0] = [str(base / "win32"), str(base / "win32" / "lib"), str(base)]
     os.add_dll_directory(str(base / "pywin32_system32"))
     import pythoncom
-    import win32com.client
+    from win32com.client.dynamic import Dispatch
     pythoncom.CoInitialize()
     for left in range(20, -1, -1):  # refused while an earlier LabVIEW is still quitting
         try:
-            app = win32com.client.DispatchEx("LabVIEW.Application")
+            # what win32com.client.DispatchEx does, without its store of classes made for other programs
+            app = Dispatch(pythoncom.CoCreateInstanceEx("LabVIEW.Application", None, pythoncom.CLSCTX_SERVER, None, (pythoncom.IID_IDispatch,))[0])
             app._FlagAsMethod("GetVIReference")
             return app
         except pythoncom.com_error:
@@ -249,7 +264,7 @@ class Session:
             if not _windows(kept):
                 _kill(kept & _labview_pids())
             kept = set()
-        self.before = _labview_pids()
+        self.before = kept or _labview_pids()
         self.users = self.before if _windows(kept) else self.before - kept  # one with a window is the user's by now
         self.jobs = queue.Queue()
         self.thread = threading.Thread(target=self._loop, daemon=True)
@@ -283,8 +298,8 @@ class Session:
             _disconnect()
 
     def _ours(self):
-        """The LabVIEW that lv started, now or for an earlier command."""
-        return _labview_pids() - self.users
+        """The LabVIEW that lv started, now or for an earlier command. Windows starts none while there is one."""
+        return (self.before or _labview_pids()) - self.users
 
     def _call(self, fn, timeout: float = 90):
         box, done = [], threading.Event()
@@ -323,13 +338,13 @@ class Session:
         """Empty LabVIEW's compiled object cache."""
         self._call(lambda app: (app._FlagAsMethod("ClearUserAndLVAddonsCompiledObjectCache"), app.ClearUserAndLVAddonsCompiledObjectCache()) and None)
 
-    def layout(self, vi: Path, scene: lvlayout.Scene | None = None) -> tuple[lvlayout.Scene, Geometry]:
+    def layout(self, vi: Path, scene: lvlayout.Scene | None = None) -> tuple[lvlayout.Scene, lvdiagram.Geometry]:
         """What is on the diagram, and where LabVIEW draws each object and wire of it."""
         s = scene or lvlayout.scene(vi)
         uids = [int(u) for u in lvtext.elements(s.root) if u.isdigit()]
         return s, self.geometry(vi, [*uids, *s.terminal.values(), *(w.uid for w in s.wires)])
 
-    def geometry(self, vi: Path, uids: list[int]) -> Geometry:
+    def geometry(self, vi: Path, uids: list[int]) -> lvdiagram.Geometry:
         """Where LabVIEW draws each of these. An object that it does not have under that uid is at 0,0 and has no size."""
         return self._geometry(vi, uids)
 
@@ -339,7 +354,7 @@ class Session:
 
         def go(app):
             got = _ask(place or app, helper, {"path": str(vi), "uids": uids}, "position", "size", "joints", "error")
-            return {u: Placed(p[0], p[1], s[0], s[1], [int(n) for n in re.findall(r"<Val>(-?\d+)</Val>", j)]) if not e[0] else Placed(0, 0, 0, 0, [])
+            return {u: lvdiagram.Placed(p[0], p[1], s[0], s[1], [int(n) for n in re.findall(r"<Val>(-?\d+)</Val>", j)]) if not e[0] else lvdiagram.Placed(0, 0, 0, 0, [])
                     for u, p, s, j, e in zip(uids, *got)}
         return self._call(go)
 

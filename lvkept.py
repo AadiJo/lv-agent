@@ -137,10 +137,17 @@ def _answer(argv: list[str], cache: str) -> int:
 def start(argv: list[str]) -> None:
     """Run a command line and end the process with its exit code."""
     base = os.environ.get("LOCALAPPDATA")
+    pack = None
+    if base:
+        import lvmodules
+        pack = lvmodules.Pack(os.path.join(base, "lv-agent", "modules"))
+        sys.meta_path.insert(0, pack)
     if base and argv and argv[0] in ("read", "find") and "-o" not in argv:
         code = _answer(argv, os.path.join(base, "lv-agent"))
     else:
         import lv
         code = lv.main(argv)
         sys.stdout.flush()
+    if pack:
+        pack.keep()
     os._exit(code)

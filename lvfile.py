@@ -23,7 +23,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 VENDOR = HERE / "vendor" / "labview-mcp"
 ENGINE = VENDOR / "scripts" / "aixml-pylabview"
-CACHE = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "lv-agent"
+CACHE = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "lv-agent"
 
 sys.path[:0] = [str(ENGINE), str(VENDOR / "scripts")]
 os.environ.setdefault("LABVIEWMCP_TARGET_BITNESS", "64")
