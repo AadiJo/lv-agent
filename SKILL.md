@@ -10,7 +10,7 @@ description: Read, search, write, check, run, probe, lay out, picture, compare a
 | command | does | LabVIEW |
 |---|---|---|
 | `lv read X.vi [--outline] [--under UID] [-o F.xml]` | VI as text. A big VI prints its outline, read the parts with `--under`. `lv read X.ctl` prints the type of a typedef | no |
-| `lv grep PATTERN [DIR\|FILE...] [--files]` | the lines that match in every VI and `.ctl` of the project, with their uids. Case does not matter. The first run on a project reads each file (about 20 s for 800), after that 0.1 s | no |
+| `lv grep PATTERN [DIR\|FILE...] [--files]` | the lines that match in every VI and `.ctl` of the project, with their uids. Case does not matter. The first run on a project reads each file (about 20 s for 1400), after that 0.1 s | no |
 | `lv write F.xml X.vi [--replace]` | text to VI, only if LabVIEW accepts it and no caller breaks. Several pairs in one call are faster | yes |
 | `lv check X.vi\|DIR` | would it run, and if not, LabVIEW's Error List | yes |
 | `lv run X.vi "gain=2.5" "names=[\"a\"]" [--seconds N]` | set controls, run, print indicators, charts and graphs as JSON. After N s (30) it reads, then aborts | yes |
