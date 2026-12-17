@@ -122,7 +122,7 @@ def _vis(root, every):
 
 def worker(root, out, lv_root, every, k, n):
     """The k-th of n processes of `files`."""
-    sys.path.insert(0, str(lv_root))
+    sys.path.insert(0, str(lv_root / "src"))
     import random
     import lv  # noqa: F401  it puts the engine on the path
     random.getrandbits = lambda bits: 0                       # the composer's two random ids
@@ -179,7 +179,7 @@ def script(work, project, labview, lv_root):
     edit.write_text(edit.read_text(encoding="utf8").replace('uid="3" value="2"', 'uid="3" value="3"'), encoding="utf8")
     trap = work / "trap"                                      # lv called in a folder that has modules of the same names
     trap.mkdir()
-    for f in lv_root.glob("lv?*.py"):
+    for f in (lv_root / "src").glob("lv?*.py"):
         (trap / f.name).write_text(f"raise SystemExit('{f.name} is from the current folder')", encoding="utf8")
     here = os.getcwd()
     os.chdir(trap)
@@ -320,7 +320,7 @@ def _merges(work, lv_root):
 
 def _tool(lv_root, *args, env=None):
     t = time.perf_counter()
-    r = subprocess.run([str(_python(lv_root)), str(lv_root / "lv.py"), *map(str, args)], capture_output=True, env=env)
+    r = subprocess.run([str(_python(lv_root)), str(lv_root / "src" / "lv.py"), *map(str, args)], capture_output=True, env=env)
     return time.perf_counter() - t, r.returncode, (r.stdout + r.stderr).decode("utf8", "replace")
 
 

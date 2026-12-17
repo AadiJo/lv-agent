@@ -26,7 +26,7 @@ import lvdiagram
 import lvfile
 import lvlayout
 import lvtext
-from lvfile import CACHE, HERE, Fail, working_copy
+from lvfile import CACHE, ROOT, SRC, Fail, working_copy
 from lvtext import Compact
 
 
@@ -173,7 +173,7 @@ def _quitting(ours) -> None:
 
 def _start_holder() -> None:
     """Run hold() in a process of its own. It outlives the command and whoever called it, and has no console."""
-    code = f"import sys; sys.path.insert(0, {str(HERE)!r}); import lvsession; lvsession.hold()"
+    code = f"import sys; sys.path.insert(0, {str(SRC)!r}); import lvsession; lvsession.hold()"
     flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     for more in (subprocess.CREATE_BREAKAWAY_FROM_JOB, 0):  # not every job lets a process go
         with contextlib.suppress(OSError):
@@ -220,7 +220,7 @@ def quit_kept() -> bool:
 
 def _connect():
     """LabVIEW over ActiveX: the one that is open, else Windows starts one."""
-    base = HERE / "vendor" / "pywin32"
+    base = ROOT / "vendor" / "pywin32"
     sys.path[:0] = [str(base / "win32"), str(base / "win32" / "lib"), str(base)]
     os.add_dll_directory(str(base / "pywin32_system32"))
     import pythoncom
@@ -527,7 +527,7 @@ class Session:
 
 def helper_vi(name: str, **places: str) -> Path:
     """One of the VIs in helpers/, composed when it is first needed. `places` fill the @NAME@s in its text."""
-    src = HERE / "helpers" / f"{name}.xml"
+    src = ROOT / "helpers" / f"{name}.xml"
     vi = CACHE / (name + ("-" + hashlib.sha1(repr(places).encode()).hexdigest()[:8] if places else "") + ".vi")
     if not vi.exists() or vi.stat().st_mtime < src.stat().st_mtime:
         CACHE.mkdir(parents=True, exist_ok=True)

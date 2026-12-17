@@ -15,7 +15,7 @@ from types import ModuleType
 # that does something to others when it is loaded.
 LATE = frozenset(("ast", "hashlib", "html", "inspect", "json", "lvdiagram", "lvheap", "lvlayout", "lvskip", "lvwire", "pickle", "shutil",
                   "subprocess", "tempfile", "traceback", "viread", "win32com.client.gencache", "winerror", "wire_route", "xml.etree.ElementTree"))
-HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # with the engine in vendor/
 
 type Entry = tuple[str, int, int, bytes | None, bool]   # source, size, write time, code (None: a dll), is it a package
 
@@ -66,7 +66,7 @@ class Pack:
         try:
             with open(file, "rb") as f:
                 made_by, entries = marshal.loads(f.read())
-            if made_by == (sys.version, HERE):
+            if made_by == (sys.version, ROOT):
                 self.entries = entries
         except (OSError, ValueError, EOFError, TypeError):
             pass    # there is none yet, or it is broken
@@ -94,7 +94,7 @@ class Pack:
         for name, module in list(sys.modules.items()):
             spec = getattr(module, "__spec__", None)
             loader = getattr(spec, "loader", None)
-            if not spec or spec.name != name or isinstance(loader, _Packed) or not os.path.normcase(spec.origin or "").startswith(os.path.normcase(HERE)):
+            if not spec or spec.name != name or isinstance(loader, _Packed) or not os.path.normcase(spec.origin or "").startswith(os.path.normcase(ROOT)):
                 continue
             try:
                 s = stat(spec.origin)
@@ -114,7 +114,7 @@ class Pack:
             try:
                 os.makedirs(os.path.dirname(self.file), exist_ok=True)
                 with open(part, "wb") as f:
-                    f.write(marshal.dumps(((sys.version, HERE), self.entries | new)))
+                    f.write(marshal.dumps(((sys.version, ROOT), self.entries | new)))
                 os.replace(part, self.file)
             except OSError:     # another command is reading it: the next one tries again
                 pass

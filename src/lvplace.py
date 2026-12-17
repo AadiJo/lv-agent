@@ -19,11 +19,12 @@ import lvlayout
 import lvskip
 import lvwire
 from lvdiagram import Box, Geometry, Placed, rect
-from lvfile import HERE, opened
+from lvfile import SRC, opened
 from lvwire import Point
 
 # the part of a constant that LabVIEW gives the place of, by what it is called in each kind: the box with the value
 VALUE = "9", "21", "120", "8006"
+LEARNED = SRC / "places.json"                                 # written by bench/places.py
 
 
 class Learned(NamedTuple):
@@ -34,7 +35,7 @@ class Learned(NamedTuple):
 
 @functools.cache
 def learned() -> Learned:
-    return Learned(**json.loads((HERE / "places.json").read_text(encoding="utf8")))
+    return Learned(**json.loads(LEARNED.read_text(encoding="utf8")))
 
 
 def diagram(bd: ET.Element) -> lvdiagram.Heap:

@@ -58,7 +58,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # the bundled python d
 import lvfile  # noqa: E402  before the others: it sets the path to the engine
 import lvproject  # noqa: E402
 import lvtext  # noqa: E402
-from lvfile import CACHE, HERE, Fail  # noqa: E402
+from lvfile import CACHE, ROOT, Fail  # noqa: E402
 from lvproject import files_in, win  # noqa: E402
 from lvtext import Compact, Full  # noqa: E402
 
@@ -289,7 +289,7 @@ def cmd_find(words, opt):
     ref = (lvfile.VENDOR / "docs" / "aixml-reference.md").read_text(encoding="utf8")
     table = ref.partition("<!-- BEGIN generated: node terminals")[2].partition("<!-- END")[0]
     nodes = {c[1].strip(" `"): c for l in table.splitlines() if l.startswith("| `") and len(c := l.split("|")) == 5}
-    examples = [e for f in sorted((HERE / "examples").glob("*.xml")) for e in ET.parse(f).iter("Node")]
+    examples = [e for f in sorted((ROOT / "examples").glob("*.xml")) for e in ET.parse(f).iter("Node")]
     for w in words:
         q = w.lower()
         rows = [n for n in nodes if q == n.lower()] or sorted((n for n in nodes if q in n.lower()), key=len)

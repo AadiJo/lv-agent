@@ -3,7 +3,7 @@ form of what it imports."""
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # the bundled python does not look beside the script
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src"))  # the bundled python does not look there
 import lvkept  # noqa: E402
 
 lvkept.start(sys.argv[1:])

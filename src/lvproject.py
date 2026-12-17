@@ -16,7 +16,7 @@ import lvfile
 import lvkept
 import lvskip
 import lvtext
-from lvfile import CACHE, HERE, Fail, beside, is_working_copy
+from lvfile import CACHE, SRC, Fail, beside, is_working_copy
 from lvtext import Compact
 
 LABVIEW = Path(r"C:\Program Files\National Instruments")
@@ -176,7 +176,7 @@ class _Helpers:
                     try:
                         worker = self._idle.pop()
                     except IndexError:
-                        worker = subprocess.Popen([sys.executable, str(HERE / "lv.py"), "_help"], stdin=subprocess.PIPE,
+                        worker = subprocess.Popen([sys.executable, str(SRC / "lv.py"), "_help"], stdin=subprocess.PIPE,
                                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
                 assert worker.stdin and worker.stdout
                 marshal.dump((task, job), worker.stdin)
