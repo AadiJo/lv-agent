@@ -1,5 +1,5 @@
 # Lint for lv's own modules. The engine under vendor/ is upstream code and is not checked.
-include = ["lv*.py", "bench/*.py"]
+include = ["src/*.py", "lvstart.py", "bench/*.py"]
 preview = true
 
 [lint]
@@ -22,14 +22,14 @@ select = ["F", "E303", "E305", "E402", "SLF001", "TID251"]
 
 [lint.per-file-ignores]
 # The owners of COM and of the engine. They also use private names of the engine and of pywin32.
-"lvsession.py" = ["TID251", "SLF001"]
-"lvfile.py" = ["TID251", "SLF001"]
-"lvkeep.py" = ["TID251", "SLF001"]
-"lvedit.py" = ["TID251"]
-"lvold.py" = ["TID251"]
-"lvdiagram.py" = ["TID251"]
-"lvwire.py" = ["TID251"]
-"lvlayout.py" = ["TID251"]
-"lvplace.py" = ["TID251"]
-"lvproject.py" = ["TID251"]
+"src/lvsession.py" = ["TID251", "SLF001"]
+"src/lvfile.py" = ["TID251", "SLF001"]
+"src/lvkeep.py" = ["TID251", "SLF001"]
+"src/lvedit.py" = ["TID251"]
+"src/lvold.py" = ["TID251"]
+"src/lvdiagram.py" = ["TID251"]
+"src/lvwire.py" = ["TID251"]
+"src/lvlayout.py" = ["TID251"]
+"src/lvplace.py" = ["TID251"]
+"src/lvproject.py" = ["TID251"]
 "bench/bench.py" = ["TID251"]

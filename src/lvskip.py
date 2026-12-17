@@ -24,7 +24,7 @@ from re import _parser             # pyright: ignore[reportAttributeAccessIssue]
 from typing import NamedTuple
 
 import lvkept
-from lvfile import CACHE, ENGINE, HERE, VENDOR
+from lvfile import CACHE, ENGINE, SRC, VENDOR
 
 APP = VENDOR / "tools" / "pylabview" / "runtime" / "app"
 PYLABVIEW = APP / "pylabview"
@@ -129,7 +129,7 @@ def known() -> str:
     except (OSError, ValueError):
         pass
     written = []
-    own = [HERE / f"{m}.py" for m in ("lvtext", "lvfile", "lvproject")]
+    own = [SRC / f"{m}.py" for m in ("lvtext", "lvfile", "lvproject")]
     for f in [*own, *ENGINE.glob("*.py"), *(m for m in PYLABVIEW.glob("*.py") if m.name != "LVcode.py")]:   # that names machine code
         code = importlib.machinery.SourceFileLoader(f.stem, str(f)).get_code(f.stem)
         if isinstance(code, types.CodeType):

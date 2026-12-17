@@ -13,7 +13,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import lvfile       # noqa: E402  first: it sets the path to the engine
 import lvdiagram    # noqa: E402
 import lvlayout     # noqa: E402
@@ -85,7 +85,7 @@ def learn(files: list[str]) -> None:
     parts = {"prims": {k: list(*v) for k, v in prims.items() if len(v) == 1}, "ends": sure}
     lines = [f'"{name}": {{\n' + ",\n".join(f'{json.dumps(k)}: {json.dumps(v)}' for k, v in sorted(part.items(), key=number)) + "\n}"
              for name, part in parts.items()]
-    (lvfile.HERE / "places.json").write_text("{\n" + ",\n".join(lines) + "\n}\n", encoding="utf8", newline="\n")
+    lvplace.LEARNED.write_text("{\n" + ",\n".join(lines) + "\n}\n", encoding="utf8", newline="\n")
     print({k: len(v) for k, v in parts.items()}, "with more than one answer:", [k for k, v in prims.items() if len(v) > 1],
           {k: dict(v) for k, v in ends.items() if len(v) > 1})
 

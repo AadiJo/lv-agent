@@ -11,11 +11,12 @@ import os
 import sys
 import zlib
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-VENDOR = os.path.join(HERE, "vendor", "labview-mcp")
+SRC = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(SRC)
+VENDOR = os.path.join(ROOT, "vendor", "labview-mcp")
 ENGINE = os.path.join(VENDOR, "scripts", "aixml-pylabview")
 # the code and the tables that an answer is made with
-OWN = (HERE, os.path.join(HERE, "examples"), os.path.join(VENDOR, "docs"), ENGINE, os.path.join(ENGINE, "parts"),
+OWN = (ROOT, SRC, os.path.join(ROOT, "examples"), os.path.join(VENDOR, "docs"), ENGINE, os.path.join(ENGINE, "parts"),
        os.path.join(VENDOR, "tools", "pylabview", "runtime", "app", "pylabview"))
 MOST = 400      # answers kept
 
@@ -52,7 +53,7 @@ def _watch(cache: str) -> dict[str, State]:
     """Note from now on, for the rest of this process, each path that is used, with its state before that. Not noted: what
     own() covers, lv's cache, which only holds what was made from other files, and temporary folders made from now on."""
     seen: dict[str, State] = {}
-    leave = [os.path.normcase(p) for p in (os.path.join(HERE, "lv"), os.path.join(HERE, "__pycache__"), *OWN[1:], VENDOR, cache)]
+    leave = [os.path.normcase(p) for p in (os.path.join(ROOT, "lv"), os.path.join(ROOT, "__pycache__"), *OWN[1:], VENDOR, cache)]
 
     def note(path: object, there: bool = False) -> None:
         """`there`: the question is only whether it is there, what is in a folder does not matter."""

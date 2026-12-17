@@ -20,8 +20,9 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-VENDOR = HERE / "vendor" / "labview-mcp"
+SRC = Path(__file__).resolve().parent          # lv's modules
+ROOT = SRC.parent                               # the repository
+VENDOR = ROOT / "vendor" / "labview-mcp"
 ENGINE = VENDOR / "scripts" / "aixml-pylabview"
 CACHE = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "lv-agent"
 
