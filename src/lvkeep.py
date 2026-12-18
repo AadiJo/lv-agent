@@ -29,7 +29,7 @@ from lvtext import Full
 from lvwire import bend, stretch
 import lvheap
 
-GAP = 24        # between a new object and its neighbours
+GAP = 24        # between a new object and its neighbors
 EDGE = 12       # between an object and its structure's border
 
 SOURCES = "Constant", "FixedConst", "Control"
@@ -268,7 +268,7 @@ class Keep:
 
     def hang(self, d):
         """Put the old pictures back on diagram d, and these and the old comments behind and in front of what they were:
-        a coloured comment often lies under the code. Returns the pictures as diagram() has its objects."""
+        a colored comment often lies under the code. Returns the pictures as diagram() has its objects."""
         was = self.was_on(d)
         if was is None:
             return {}
@@ -481,7 +481,7 @@ class Keep:
         return p[0] - rect(at[i][0])[0] + at[i][2]            # its object is not at its final place yet
 
     def same_text(self, lab, was):
-        """A comment the text did not change is the old one: its size, fonts, colours and alignment."""
+        """A comment the text did not change is the old one: its size, fonts, colors and alignment."""
         new = self.own(self.c, (was, []))
         for e in new.findall("attachment"):                   # an arrow to a node, whose other end is in the diagram
             new.remove(e)
@@ -702,7 +702,7 @@ class Keep:
                 put(srn, (q[0] + t - top, q[1] + l - left, q[2] + t - top, q[3] + l - left))
 
     def caption(self, obj, el):
-        """The label of a node, structure or terminal: its place, shown or hidden, its colours."""
+        """The label of a node, structure or terminal: its place, shown or hidden, its colors."""
         u = el.get("uid")
         was = self.old.heap.full.get(self.old.terminal.get(u, u))
         lab = was.find("label") if was is not None else None
@@ -825,7 +825,7 @@ class Keep:
 
     def decorate(self):
         """What the text does not hold of the panel: its decorations and free labels, what is in front of what, the
-        colours of the pane."""
+        colors of the pane."""
         import aixml2vi
         for p in self.c.fp.iter("ddo"):                       # scales count from the panel's corner: they stay with their control
             u = p.get("uid")

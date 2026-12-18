@@ -151,7 +151,7 @@ def _drawn(heap, root):
     return out, unseen
 
 
-def _sketch(im, boxes, colour=(224, 49, 49), big=4):
+def _sketch(im, boxes, color=(224, 49, 49), big=4):
     """Draw a box around each of `boxes` (a name, left, top, right, bottom) as Excalidraw draws one by hand: each side
     is two strokes that bow a little and miss the corners a little (the line of rough.js). The name decides the
     strokes, so the same picture comes out each time. Drawn `big` times the size and scaled down, for smooth lines."""
@@ -171,4 +171,4 @@ def _sketch(im, boxes, colour=(224, 49, 49), big=4):
                 curve = [tuple(big * sum(w * e[i] for w, e in zip(((1 - q) ** 3, 3 * q * (1 - q) ** 2, 3 * q * q * (1 - q), q ** 3), ends))
                                for i in (0, 1)) for q in (n / 24 for n in range(25))]
                 pen.line(curve, fill=255, width=round(1.4 * big), joint="curve")
-    im.paste(colour, mask=ink.resize(im.size, Image.LANCZOS))
+    im.paste(color, mask=ink.resize(im.size, Image.LANCZOS))

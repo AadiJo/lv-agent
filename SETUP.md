@@ -3,7 +3,7 @@
 This page is for an agent that was given a link to this repository. It ends with the same setup as the PC the tool was
 built on: LabVIEW 2026 Q3 64-bit, NI's FRC add-ons, compact control terminals, and the `lv` command as a skill.
 
-You need Windows on x64, git, about 15 GB of free disk, and the user for three things: the licence agreements of NI, the
+You need Windows on x64, git, about 15 GB of free disk, and the user for three things: the license agreements of NI, the
 administrator prompt of Windows, and signing in to LabVIEW. Python is not needed, the tool brings its own.
 
 ## 1. Clone
@@ -32,7 +32,7 @@ turn it off. Do not delete it.
 
 Ask for all of this in one message:
 
-- "May I accept the licence agreements of NI's installers for you?" Only when LabVIEW is missing or older than 2026 Q3.
+- "May I accept the license agreements of NI's installers for you?" Only when LabVIEW is missing or older than 2026 Q3.
 - "Do you want NI's FRC add-ons, and compact control terminals?" Skip this question when the user asked for the same setup
   as the original. Otherwise `-NoWpilib` and `-NoCompactTerminals` leave them out.
 - "Please save and close LabVIEW", when it is open.
@@ -54,7 +54,7 @@ Tell the user that Windows will ask for permission. The LabVIEW download is seve
 a limit of two hours.
 
 Exit code 3 means that LabVIEW is installed and the user has to do two things: restart Windows, then start LabVIEW once, sign
-in with an NI account and activate it (Community Edition for non-commercial and non-academic use, a licence, or the trial), and close it. Then
+in with an NI account and activate it (Community Edition for non-commercial and non-academic use, a license, or the trial), and close it. Then
 run `setup.ps1 -Install` again. Everything that is done already is skipped.
 
 ## 5. Check the result
@@ -86,7 +86,7 @@ not what it points to), the clone, and `%LOCALAPPDATA%\lv-agent`. LabVIEW and th
 
 | message | do |
 |---|---|
-| `LabVIEW gave no answer`, usually behind a dialog | start LabVIEW by hand, finish the licence or first-start dialogs, close it |
+| `LabVIEW gave no answer`, usually behind a dialog | start LabVIEW by hand, finish the license or first-start dialogs, close it |
 | `nipkg could not install LabVIEW (-125081)` | NI Package Manager is too old. The setup updates it first; look in `admin.log` for why that failed |
 | `LabVIEW did not start` | run `setup.ps1` again. It tells which LabVIEW Windows starts for other programs |
 | a VI of a robot project is broken | check that the add-ons are there and that the project's LabVIEW version matches: `lv check X.vi` gives LabVIEW's own reasons |

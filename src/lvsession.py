@@ -309,7 +309,7 @@ class Session:
             ours = self._ours()
             _kill(ours)
             raise Fail(f"LabVIEW gave no answer in {timeout} s" + (", stopped it. " if ours else ". It is the user's own, left running. ")
-                       + "It is usually behind a dialog: open LabVIEW by hand once and look (licence wizard, missing VI search).")
+                       + "It is usually behind a dialog: open LabVIEW by hand once and look (license wizard, missing VI search).")
         if isinstance(box[0], Exception):
             raise box[0]
         return box[0]
