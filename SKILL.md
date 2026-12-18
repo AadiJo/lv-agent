@@ -54,7 +54,7 @@ A comment is `<FreeLabel comment="text"/>`, with `\0A` for a new line. Give a ne
 - `near`, `below` and `push` are for new elements. On one that was on the diagram they do nothing and a `note:` says so: `lv layout X.vi "move UID X,Y"` moves an old object.
 - When the old layout cannot be kept, the write stops and writes nothing. `lv write --relayout` then lays the whole diagram out anew, which moves everything the user drew: ask first.
 - Nodes, structures, constants and controls keep their uid when a VI is rebuilt. Tunnels, shift registers and Feedback Nodes get new ones: read the VI again before the next edit or a `--probe` on one of those. So does a control or constant whose typedef link LabVIEW had to put back. A new element needs a uid that is not in the text yet.
-- Change only constants and comments (new ones, new words, removed ones) and nothing else in the file is touched: the output says "in place, layout kept". Any other edit rebuilds the diagram, which takes longer, since each caller is checked too. In a rebuild the icon, VI properties, colours, decorations, tab controls, labels, typedef links and the look of each control stay. So do wire labels, the case or frame on show, the look of comments, and the polymorphic selector of a call whose instance is unchanged. So do the arrow from a comment to an object or a wire, as long as that is still there, pictures and lines on the diagram, and where the diagram is scrolled to. In the text `about="UID"` on a `FreeLabel` names the object its arrow points to; you cannot draw a new arrow. A control or constant whose type changes gets the standard look.
+- Change only constants and comments (new ones, new words, removed ones) and nothing else in the file is touched: the output says "in place, layout kept". Any other edit rebuilds the diagram, which takes longer, since each caller is checked too. In a rebuild the icon, VI properties, colors, decorations, tab controls, labels, typedef links and the look of each control stay. So do wire labels, the case or frame on show, the look of comments, and the polymorphic selector of a call whose instance is unchanged. So do the arrow from a comment to an object or a wire, as long as that is still there, pictures and lines on the diagram, and where the diagram is scrolled to. In the text `about="UID"` on a `FreeLabel` names the object its arrow points to; you cannot draw a new arrow. A control or constant whose type changes gets the standard look.
 - `lv write` prints a `note:` for everything it had to leave out. Pass it on.
 - A `note:` about an overlap names a spot that your edit made worse: "wire 12 runs behind Add #7", "Comment #30 covers Add #7". Fix it with `lv layout` (below) or say why it stays. An overlap that was there before is not listed. A rebuild that made none says "no new overlaps": do not list the layout to check.
 - "Beep.vi #314 lies outside Case Structure #976, so nobody can see it" means that the code runs but the border hides it, and a picture shows its wire leading to nothing. With "It was so before this edit" it is not your doing: tell the user, and leave it unless they ask. `lv layout` moves it back in with `move`, or makes the structure bigger with `space`.
@@ -76,7 +76,7 @@ Do not describe a diagram when you can show it. LabVIEW does not have to be open
 
 ## Compare and merge
 
-`lv diff` lines start with `-` (gone), `+` (new) or `~` (changed, old -> new). Moved objects, colours and recompiles are not listed. The uids are those of the second file, so `lv see X.vi --under UID` shows the place, and `lv see X.vi --changed` shows all of them.
+`lv diff` lines start with `-` (gone), `+` (new) or `~` (changed, old -> new). Moved objects, colors and recompiles are not listed. The uids are those of the second file, so `lv see X.vi --under UID` shows the place, and `lv see X.vi --changed` shows all of them.
 
 When git reports a conflict in a `.vi`, the file on disk is still the version of ours. `lv merge X.vi` takes the three versions from git and writes the merge to X.vi, if nothing clashes and LabVIEW accepts it. Then `git add X.vi`. In a rebase, git calls the branch you rebase onto "ours".
 
@@ -136,5 +136,6 @@ Copy the shapes of a working file when the task is close to one of these in `exa
 ## Limits
 
 - `lv write` refuses what it cannot express instead of dropping it, about one in five VIs of a real robot project. Make that edit in LabVIEW. A global VI takes constant edits only. The pages of a tab control are not in the text: what is on them stays, a new control goes below the tab control.
+- Breakpoints do not survive an edit.
 - A probe works on the diagram of the VI you run, not inside its subVIs. Run the subVI by itself.
 - `waiting in a dialog` means that the VI opened one. It is on the user's screen until the run ends, all else runs unseen. An empty path on a file node does that.

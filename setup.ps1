@@ -5,7 +5,7 @@ Sets up a Windows x64 PC for lv. Without switches it only checks and prints what
   .\setup.ps1 -Install -AcceptNILicense    install and set what is missing, then run the self-test
   .\setup.ps1 -SelfTest                    only the self-test
 
--AcceptNILicense accepts the licence agreements of NI's installers for the user: ask them first. It is only needed when
+-AcceptNILicense accepts the license agreements of NI's installers for the user: ask them first. It is only needed when
 LabVIEW is missing or too old.
 -NoWpilib leaves out NI's FRC add-ons, -NoCompactTerminals the LabVIEW preference, -NoSkill the links for the agents.
 
@@ -213,7 +213,7 @@ if (-not $Install) {
 
 $steps = @($missing | ForEach-Object { $_.Step } | Select-Object -Unique)
 if ($steps -contains 'labview' -and -not $AcceptNILicense) {
-  Write-Host "`nNothing changed. Installing LabVIEW accepts NI's licence agreements. Ask the user, then add -AcceptNILicense."
+  Write-Host "`nNothing changed. Installing LabVIEW accepts NI's license agreements. Ask the user, then add -AcceptNILicense."
   exit 1
 }
 if (Get-Process LabVIEW -ErrorAction SilentlyContinue) { & "$PSScriptRoot\lv.cmd" quit | Out-Null }  # the one lv keeps open has no window to close
@@ -275,7 +275,7 @@ if ($steps -contains 'labview') {
 
 LabVIEW is installed. Two things are left that only the user can do:
   1. Restart Windows.
-  2. Start LabVIEW once, sign in with an NI account and activate the Community Edition or a licence, or start the trial.
+  2. Start LabVIEW once, sign in with an NI account and activate the Community Edition or a license, or start the trial.
      Close the dialogs it shows, then close LabVIEW.
 Then run this again: .\setup.ps1 -Install
 '@

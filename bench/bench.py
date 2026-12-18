@@ -162,7 +162,7 @@ def script(work, project, labview, lv_root):
     yield "read big --outline", ["read", big, "--outline"], []
     yield "read --under", ["read", scale, "--under", "4"], []
     yield "read no such file", ["read", work / "none.vi"], []
-    yield "read, option misspelt", ["read", scale, "--outlin"], []
+    yield "read, option misspelled", ["read", scale, "--outlin"], []
     yield "layout, no file", ["layout"], []
     yield "grep first run", ["grep", "Multiply", project, "--files"], []
     yield "grep again", ["grep", "Multiply", project, "--files"], []
