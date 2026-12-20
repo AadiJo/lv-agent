@@ -124,18 +124,7 @@ class Doc:
 
     def rename(self, new):
         """Give elements other uids, in every place that names them."""
-        wire = lambda r: r and ".".join([new.get(r.partition(".")[0], r.partition(".")[0])] + r.split(".", 1)[1:])
-        for e in self.root.iter():
-            for k in ("uid", "uid_parent"):
-                if e.get(k) in new:
-                    e.set(k, new[e.get(k)])
-            for k in SINK + SOURCE:
-                if e.get(k):
-                    e.set(k, wire(e.get(k)))
-            for k in ("inputs", "outputs"):
-                if e.get(k):
-                    e.set(k, join((a, wire(b)) for a, b in pairs(e.get(k))))
-        self.settings = [re.sub(r'\buid="(\d+)"', lambda m: f'uid="{new.get(m[1], m[1])}"', p) for p in self.settings]
+        self.settings = rename(self.root, self.settings, new)
         self.index()
 
     def text(self) -> Full:
@@ -145,6 +134,23 @@ class Doc:
             if wire := e.attrib.pop("condin", None):
                 e.set("cond", wire)
         return lvtext.spell(root, self.settings)
+
+
+def rename(root: ET.Element, settings: list[str], new: dict[str, str]) -> list[str]:
+    """Give elements other uids, {old: new}, in every place of the tree that names them. Returns the settings with
+    the new uids."""
+    wire = lambda r: r and ".".join([new.get(r.partition(".")[0], r.partition(".")[0])] + r.split(".", 1)[1:])
+    for e in root.iter():
+        for k in ("uid", "uid_parent"):
+            if e.get(k) in new:
+                e.set(k, new[e.get(k)])
+        for k in SINK + SOURCE + ("cond",):
+            if e.get(k):
+                e.set(k, wire(e.get(k)))
+        for k in ("inputs", "outputs"):
+            if e.get(k):
+                e.set(k, join((a, wire(b)) for a, b in pairs(e.get(k))))
+    return [re.sub(r'\buid="(\d+)"', lambda m: f'uid="{new.get(m[1], m[1])}"', p) for p in settings]
 
 
 def _sequence(e):

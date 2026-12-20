@@ -9,7 +9,6 @@ from pathlib import Path
 
 import lvfile
 import lvdiagram
-import lvkeep
 import lvlayout
 import lvtext
 import lvwire
@@ -20,12 +19,14 @@ from lvtext import Compact, Full
 
 
 def write(lv: Session | None, text: Compact, v: Path, relayout: bool = False) -> tuple[str, list[str]]:
-    """Make the VI `v` what the text says: (what was done and what LabVIEW says to it, notes). Only constants and comments
-    that changed are patched into the file; anything else rebuilds the diagram, in the old layout unless `relayout`.
-    Without `lv` nothing checks the result. Raises Fail, and the VI is as it was, when the text does not work."""
+    """Make the VI `v` what the text says: (what was done and what LabVIEW says to it, notes). Constants and comments
+    that changed are patched into the file. Other code changes where it lies when lvgraft can do that. Anything else
+    rebuilds the diagram, in the old layout unless `relayout`, and so does every edit without `lv`: nothing checks
+    the result then. Raises Fail, and the VI is as it was, when the text does not work."""
     t = time.perf_counter()
     with Replacement(v, lv) as r:
-        old = lvfile.read(v) if v.exists() else Full("")
+        was = v.read_bytes() if v.exists() else None
+        old = Full("") if was is None else lvfile.read(v, was)
         have = set(re.findall(r'\buid="(\d+)"', old))
         # near= and below= stay on the comments for now: those can go in without a rebuild
         asked, wishes, there = _wishes(lvtext.from_compact(text, v), have)
@@ -43,20 +44,25 @@ def write(lv: Session | None, text: Compact, v: Path, relayout: bool = False) ->
                            f'#{to}, below="{to}" push="down" under it.')
         stay = [f"near=, below= or push= on #{u} did nothing: it was on the diagram already and stays there. "
                 'lv layout "move UID X,Y" moves an old object.' for u in there]
-        how, swap, notes, done = "new", False, [], None
+        how, swap, notes, done, grafted = "new", False, [], None, False
         if v.exists():
             edit = _only_comments(old, asked)
             if edit and not any(edit):
                 return "no change", stay
-            if done := edit and _in_place(lv, r, edit, new):
+            if done := edit and _in_place(lv, r, was, edit, new):
                 how, notes = done
             elif _is_global(v):
                 raise Fail("a global VI cannot be rebuilt, its users would lose their links. Change it in LabVIEW.")
+            elif done := _grafted(lv, r, old, asked, new, wishes) if edit is None and lv and not relayout else None:
+                (how, notes), grafted = done, True
+                if how == "no change":
+                    return how, stay
             else:
                 how, swap = "diagram rebuilt", True
                 if not lvtext.settings(new):
                     new = _trailers(old, new)
         if not done:
+            import lvkeep                                     # only a rebuild needs it: 2 ms of every other edit
             laid, notes = lvkeep.compose(new, r.draft, v, wishes, relayout) if swap else lvfile.compose(new, r.draft)
             unlinked, relinked = _relink(lv, new, r.draft)
             if lv and swap and re.search(r'<Call\b[^>]*\btarget="[^"]*\.vim"', new):
@@ -77,12 +83,12 @@ def write(lv: Session | None, text: Compact, v: Path, relayout: bool = False) ->
                 lv.errors(r.draft)                    # a file with a bad object opens once, then no more: this raises
             if how == "new":
                 _tidy(lv, r, "<?lvmcp window" in new)
-            if how == "new" or swap:                  # said when clean too, so that nobody lists the layout to see
-                over = _overlaps(lv, r.draft, v if swap else None)
-                cut, before = _outside(r.draft, v if swap else None)
+            if how == "new" or swap or grafted:       # said when clean too, so that nobody lists the layout to see
+                over = _overlaps(lv, r.draft, v if swap or grafted else None)
+                cut, before = _outside(r.draft, v if swap or grafted else None)
                 over += cut
                 notes += over + before
-                clear = "" if over else ", no new overlaps" if swap else ", no overlaps"
+                clear = "" if over else ", no new overlaps" if swap or grafted else ", no overlaps"
         if n := r.put(rebuilt=swap):
             state += f", and so are its {n} caller(s)" if "accepts" in state else ""
         return f"{how}, {state}{clear} ({time.perf_counter() - t:.1f} s)", [*notes, *stay]
@@ -103,15 +109,7 @@ def layout(v: Path, ops: list[str], png: Path | None = None) -> list[str]:
         want = {}
         if through or spaced:
             at = lv.geometry(r.draft, spaced or [w.uid for w, _ in through])
-            again = []
-            for u in {*spaced} - {w.uid for w, _ in through}:
-                if bad := lvwire.detour(old[u].joints, at[u].joints):
-                    try:
-                        want[u] = lvwire.table(*bad)
-                    except ValueError:
-                        again.append(("route", {"uid": u}))
-            if again:
-                lv.arrange(r.draft, again)
+            want = _undetour(lv, r.draft, old, at, {*spaced} - {w.uid for w, _ in through})
             for w, corners in through:
                 lines = lvwire.paths(at[w.uid].joints)
                 try:
@@ -130,6 +128,31 @@ def layout(v: Path, ops: list[str], png: Path | None = None) -> list[str]:
         out = [f"{x}. Make room with space, or move it back" for x in _outside(r.draft, v)[0]] + _overlaps(lv, r.draft)
         r.put()
     return out
+
+
+def _undetour(lv, draft: Path, old, at, wires) -> dict[int, str]:
+    """LabVIEW's make-space sends some wires round. For those of `wires`, which lay as `old` and now lie as `at`, the
+    table that makes each straight again, {uid: table}. One that has no such table LabVIEW routes anew, here."""
+    want, again = {}, []
+    for u in wires:
+        if bad := lvwire.detour(old[u].joints, at[u].joints):
+            try:
+                want[u] = lvwire.table(*bad)
+            except ValueError:
+                again.append(("route", {"uid": u}))
+    if again:
+        lv.arrange(draft, again)
+    return want
+
+
+def _make_room(lv, r: Replacement, steps) -> None:
+    """Run the space steps of lv layout on the draft, and make the wires straight that LabVIEW sent round for them."""
+    wires = [w.uid for w in lvlayout.scene(r.draft).wires]
+    old = lv.geometry(r.draft, wires)
+    lv.arrange(r.draft, steps)
+    if want := _undetour(lv, r.draft, old, lv.geometry(r.draft, wires), wires):
+        r.take(r.trial())
+        lvlayout.set_tables(r.draft, want)
 
 
 def _steps(s, ops):
@@ -192,34 +215,45 @@ def _only_constants(old: Full, new: Full):
     return changed
 
 
-def _patch_constants(vi: Path, changed, new: Full, out: Path) -> bool:
-    """Write new constant values into a copy of the VI and touch nothing else, so the layout stays as drawn.
-    False when one of them cannot be found or encoded; the caller then rebuilds."""
+def _patch_constants(vi: Path, was: bytes, changed, new: Full, out: Path) -> bool:
+    """Write the VI, whose file holds `was`, to `out` with new constant values and touch nothing else, so the layout
+    stays as drawn: viconst puts the new bytes straight into the file. False, and nothing is written, when one of them
+    cannot be found or encoded, or does not read back as asked; the caller then rebuilds."""
     import aixml2vi
+    import viconst
     full = lvtext.elements(lvtext.parse(new))
-    with opened(vi) as f:
-        by_uid = {}
-        for dco in f.diagram.iter("dco"):
-            ddo = dco.find("ddo")
-            if dco.get("class") == "bDConstDCO" and ddo is not None:
-                for u in (dco.get("uid"), ddo.get("uid")):
-                    by_uid.setdefault(u, []).append(dco)
-        for c in changed:
-            e = full[c.get("uid")]
-            hit = by_uid.get(e.get("uid"), [])
-            if len(hit) != 1 or hit[0].find("ConstValue") is None:
-                return False
-            try:
-                t = aixml2vi.type_tree(e.get("type"), label=e.get("_name") or None, constant=True)
-                hit[0].find("ConstValue").text = aixml2vi.const_value(t, e.get("value"))
-            except Exception:
-                return False
+    asked = {}
+    for c in changed:
+        e = full[c.get("uid")]
         try:
-            f.save(out)
-        except CannotRepack:
+            t = aixml2vi.type_tree(e.get("type"), label=e.get("_name") or None, constant=True)
+            asked[int(e.get("uid"))] = (t, e.get("value"), bytes.fromhex(aixml2vi.const_value(t, e.get("value"))))
+        except Exception:
             return False
-    values = {u: e.get("value") for u, e in lvtext.elements(lvtext.parse(lvfile.read(out))).items()}
-    return all(values.get(c.get("uid")) == full[c.get("uid")].get("value") for c in changed)
+    done = viconst.set_values(was, {u: b for u, (_, _, b) in asked.items()})
+    if done is None:
+        return False
+    data, old = done
+    if not all(_reads_back(t, old[u], b, v) for u, (t, v, b) in asked.items()):
+        values = {u: e.get("value") for u, e in lvtext.elements(lvtext.parse(lvfile.read(vi, data))).items()}
+        if any(values.get(c.get("uid")) != full[c.get("uid")].get("value") for c in changed):
+            return False
+    out.write_bytes(lvfile.padded(data))
+    return True
+
+
+def _reads_back(t, old: bytes, new: bytes, value: str) -> bool:
+    """Does the type that a constant's text gives, `t`, read the bytes the constant held and write them back the same,
+    and read its new bytes as `value`? Then it is the type the file keeps for it, and the file reads as asked without
+    reading the whole VI again. False sends the caller to that slow check."""
+    import aixml2vi
+    import vi2aixml
+    try:
+        held = vi2aixml.decode_value(t, old.hex().upper())
+        return (held is not None and bytes.fromhex(aixml2vi.const_value(t, held)) == old
+                and vi2aixml.decode_value(t, new.hex().upper()) == value)
+    except Exception:
+        return False
 
 
 TAG = re.compile(r'<(\w+)((?:\s+[\w:.-]+="[^"]*")*)\s*/?>')
@@ -270,11 +304,17 @@ def _only_comments(old: Full, new: Full):
     is nothing but that. None otherwise, and for a comment with an arrow that comes, goes or moves."""
     (a, was), (b, now) = _comments(old), _comments(new)
     constants = _only_constants(a, b)
-    if constants is None:
-        return None
-    was, added, reworded = {e.get("uid"): e for e in was}, [], []
+    edit = None if constants is None else _comment_edit(was, now)
+    return None if constants is None or edit is None else (constants, *edit)
+
+
+def _comment_edit(was: list[ET.Element], now: list[ET.Element]) -> tuple[list[ET.Element], list[ET.Element], list[str]] | None:
+    """(comments added, comments with new words, uids of comments removed) between the comments of two texts. None
+    for a comment with an arrow that comes, goes or moves."""
+    left: dict[str | None, ET.Element] = {e.get("uid"): e for e in was}
+    added, reworded = [], []
     for e in now:
-        o = was.pop(e.get("uid"), None)
+        o = left.pop(e.get("uid"), None)
         if o is None:
             if e.get("about"):
                 return None
@@ -283,9 +323,9 @@ def _only_comments(old: Full, new: Full):
             return None
         elif o.get("comment") != e.get("comment"):
             reworded.append(e)
-    if any(o.get("about") for o in was.values()):
+    if any(o.get("about") for o in left.values()):
         return None
-    return constants, added, reworded, list(was)
+    return added, reworded, [u for u in left if u]
 
 
 def _comment_size(comment):
@@ -428,24 +468,24 @@ def _patch_comments(lv, vi, added, reworded, removed, out):
             want[str(uid)] = e.get("comment")
             did.append(f"comment #{uid} added" + (f" near #{near}" if near else "") + f" at {x},{y}")
         try:
-            f.save(out)
+            data = f.packed()
         except CannotRepack:
             return None
-    got = {e.get("uid"): e.get("comment") for e in _comments(lvfile.read(out))[1]}
+    got = {e.get("uid"): e.get("comment") for e in _comments(lvfile.read(vi, data))[1]}
     if any(got.get(u) != c for u, c in want.items()):
-        out.unlink(missing_ok=True)
         return None
+    out.write_bytes(data)
     did += [f"{len(n)} comment(s) {what}" for n, what in ((reworded, "reworded"), (removed, "removed")) if n]
     return ", ".join(did), notes
 
 
-def _in_place(lv, r, edit, new):
-    """Make the draft from the VI with nothing but the changed constants and comments patched in. Returns (what was
-    done, notes), or None when that cannot be done: the caller then rebuilds the diagram."""
+def _in_place(lv, r, was, edit, new):
+    """Make the draft from the VI, whose file holds `was`, with nothing but the changed constants and comments patched
+    in. Returns (what was done, notes), or None when that cannot be done: the caller then rebuilds the diagram."""
     changed, added, reworded, removed = edit
     did, notes = [], []
     if changed:
-        if not _patch_constants(r.vi, changed, new, r.draft):
+        if not _patch_constants(r.vi, was, changed, new, r.draft):
             return None
         did.append(f"{len(changed)} constant(s) changed")
     if added or reworded or removed:
@@ -458,6 +498,84 @@ def _in_place(lv, r, edit, new):
     return ", ".join(did) + " in place, layout kept", notes
 
 
+def _small(old: Full, asked: Full) -> Full:
+    """The old text with the new values of its constants: the part of an edit that _patch_constants does."""
+    root, want = lvtext.parse(old), lvtext.elements(lvtext.parse(asked))
+    apart = lambda e: {k: x for k, x in e.items() if k not in ("value", "outputs")}
+    for u, e in lvtext.elements(root).items():
+        if e.tag == "Constant" and u in want and want[u].tag == "Constant" and apart(e) == apart(want[u]):
+            e.set("value", want[u].get("value", ""))
+    return lvtext.spell(root, lvtext.settings(old))
+
+
+def _grafted(lv: Session, r: Replacement, old: Full, asked: Full, new: Full, wishes) -> tuple[str, list[str]] | None:
+    """Make the draft from the VI with the edit done on the diagram as it lies: new values of constants as
+    _patch_constants writes them, then the rest of the code in LabVIEW, see lvgraft, then the VI's description and the
+    comments, which may be beside that new code. Returns (what was done, notes), ("no change", []) for an edit that is none, or None when
+    that cannot be done or does not come out as the text: there is no draft then, and the caller rebuilds the
+    diagram."""
+    import lvgraft
+    import lvmerge
+    try:
+        first = _small(old, asked)
+        changed = _only_constants(old, first)
+        if changed and _patch_constants(r.vi, r.vi.read_bytes(), changed, first, r.draft):
+            did = [f"{len(changed)} constant(s) changed"]
+        elif changed == []:
+            shutil.copyfile(r.vi, r.draft)
+            did = []
+        else:
+            raise Fail("the constants")
+        grew = []
+        while True:
+            try:
+                text, done, notes, uid = lvgraft.graft(lv, r, first, new, wishes, _relink)
+                break
+            except lvgraft.NoRoom as full:                    # one way, then the other, then it is a rebuild
+                if len(grew) == len(full.ways):
+                    raise
+                dx, dy = full.ways[len(grew)]
+                _make_room(lv, r, [("space", {"uid": full.diagram, "to": [full.x, full.y, full.x + dx, full.y + dy]})])
+                grew.append(f"no free spot for the new code in #{full.structure}: made {dx or dy} px of room {'to the right' if dx else 'down'} "
+                            f"at {full.x},{full.y}, as Ctrl+drag does. What lay past that point moved on")
+        notes = grew + notes
+        target = lvtext.parse(asked)                          # its comments say where they go, by the uids of the text
+        if (said := target.get("description", "")) != lvtext.parse(old).get("description", ""):
+            lv.describe(r.draft, said)
+            done = [*done, "description changed"]
+        lvmerge.rename(target, [], uid)
+        for c in target.iter("FreeLabel"):
+            for k in ("near", "below", "about"):
+                if c.get(k) in uid:
+                    c.set(k, uid[c.get(k)])
+        edit = _comment_edit(_comments(lvfile.read(r.draft))[1], _comments(lvtext.spell(target))[1])
+        if edit is None:
+            raise Fail("the comments")
+        did += done
+        if any(edit):
+            with_comments = r.trial()
+            if not (said := _patch_comments(lv, r.draft, *edit, with_comments)):
+                raise Fail("the comments")
+            r.take(with_comments)
+            did, notes = [*did, said[0]], notes + said[1]
+        if not did:
+            return "no change", []
+        code = lambda t: _comments(t)[0]
+        bad = [c for c in lvmerge.changes(code(text), code(lvfile.read(r.draft))) if re.match(LOST + r"|\+ (?!<)|~ .*: lies in |~ the VI: ", c)]
+        # a rebuild says what is wrong with the text, if that is what breaks it, and it makes room in a structure
+        bad += _outside(r.draft, r.vi)[0] or [e for e in lv.errors(r.draft) or [] if e not in (lv.errors(r.vi) or [])]
+        if bad:
+            raise Fail("\n".join(bad))
+        return ", ".join(did) + " in place, layout kept", notes
+    except Fail:
+        if os.environ.get("LV_DEBUG"):
+            import traceback
+            traceback.print_exc()
+    lvfile.drop(r.draft)
+    r.take(r.trial())
+    return None
+
+
 def _trailers(old: Full, new: Full) -> Full:
     """The settings AIXML has no element for (reentrancy, window, pane pattern, link paths), from the VI replaced."""
     root = lvtext.parse(new)
@@ -468,11 +586,15 @@ def _trailers(old: Full, new: Full) -> Full:
 
 def _relink(lv, wanted: Full, draft: Path):
     """Have LabVIEW put back the typedef links that the composer cannot write: a typedef in a typedef, an array, a
-    member of a library. Returns (notes, uids that LabVIEW replaced by a linked object)."""
+    member of a library. Returns (notes, uids that LabVIEW replaced by a linked object). The draft is read only when the
+    text links a typedef somewhere: reading it back was a sixth of a rebuild."""
     import aixml2vi
+    linked = [(u, e) for u, e in lvtext.elements(lvtext.parse(wanted)).items() if e.get("ctl")]
+    if not linked:
+        return [], set()
     have, jobs = lvtext.elements(lvtext.parse(lvfile.read(draft))), []
-    for u, e in lvtext.elements(lvtext.parse(wanted)).items():
-        if e.get("ctl") and u in have and not have[u].get("ctl"):
+    for u, e in linked:
+        if u in have and not have[u].get("ctl"):
             ctl = Path(e.get("ctl").replace(r"\5C", "\\"))
             defined = aixml2vi.ctl_typedef(str(ctl))[0]
             whole = defined is not None and defined.find("TypeDesc").get("Type") == "Array"
@@ -518,13 +640,16 @@ def _settle(lv, r):
             traceback.print_exc()
 
 
+LOST = r"- (?!<|Event )|~ .*: (input .*|type|ctl|mode|concat) .* -> "    # lines of lvmerge.changes: the file lacks something
+
+
 def _lost(wanted: Full, draft: Path, relinked=()):
     """Objects and wires of the text that the file does not have."""
     import lvmerge
     if re.search(r'\buid="[^"]*[^0-9"]', wanted):  # named by the author: the file has numbers, nothing to compare by
         return []
     said = [c.split(" ", 1)[1] for c in lvmerge.changes(wanted, lvfile.read(draft))
-            if re.match(r"- (?!<|Event )|~ .*: (input .*|type|ctl|mode|concat) .* -> ", c)
+            if re.match(LOST, c)
             and not any(re.search(rf'(Control|Indicator|Constant)( "[^"]*")? {u}\b', c) for u in relinked)]
     return [f"NOT in the file: {c}" for c in said[:10]] + ([f"... and {len(said) - 10} more"] if len(said) > 10 else [])
 

@@ -56,25 +56,22 @@ def _tripped(e: Exception) -> str:
     return f"{type(e).__name__}: {str(e)[:600]} ({Path(at.filename).name}:{at.lineno})"
 
 
-def read(vi: Path) -> Full:
-    """The text of the VI."""
-    if not vi.is_file():
+def read(vi: Path, data: bytes | None = None) -> Full:
+    """The text of the VI. `data` is what the file holds, or what it is going to hold: the file is not read then."""
+    if data is None and not vi.is_file():
         raise Fail(f"no such file: {vi}")
-    with tempfile.TemporaryDirectory() as tmp:
-        out = Path(tmp) / "o.xml"
-        so, se = io.StringIO(), io.StringIO()
-        with lvheap.in_memory(), contextlib.redirect_stdout(so), contextlib.redirect_stderr(se):
-            try:
-                import vi2aixml
-                code = vi2aixml.main([str(vi), str(out)])
-            except SystemExit as e:
-                code = worker._exit_code(e)
-            except Exception as e:
-                code = 1
-                print(_tripped(e), file=se)
-        if code or not (out.exists() or so.getvalue()):
-            raise Fail(f"cannot read {vi.name}: {(se.getvalue() or so.getvalue()).strip()[-600:]}")
-        return Full(out.read_text(encoding="utf8") if out.exists() else so.getvalue())
+    text, said = "", io.StringIO()
+    with lvheap.in_memory(), contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+        try:
+            import vi2aixml
+            text, _ = vi2aixml.text_of([str(vi)], None if data is None else lvheap.taken(data, vi.name))
+        except SystemExit as e:
+            print(e.code if isinstance(e.code, str) else "", file=said)
+        except Exception as e:
+            print(_tripped(e), file=said)
+    if not text:
+        raise Fail(f"cannot read {vi.name}: {said.getvalue().strip()[-600:]}")
+    return Full(text + "\n")
 
 
 def read_type(ctl: Path) -> str:
@@ -111,7 +108,17 @@ def new_size(vi: Path) -> None:
     of the same size runs its old code. LabVIEW ignores the bytes after the resource file's end.
     What this module writes has it. A file that LabVIEW saved or that was copied needs it before LabVIEW loads it."""
     with vi.open("ab") as f:
-        f.write(bytes((int(time.time() * 10) - f.tell()) % 1024))
+        f.write(_padding(f.tell()))
+
+
+def padded(data: bytes) -> bytes:
+    """The bytes of a VI with what new_size() puts after them."""
+    return data + _padding(len(data))
+
+
+def _padding(size: int) -> bytes:
+    """What new_size() puts after a file of this size."""
+    return bytes((int(time.time() * 10) - size) % 1024)
 
 
 def beside(vi: Path, what: str) -> Path:
@@ -148,18 +155,18 @@ def drop(f: Path) -> None:
 class Parts:
     """A VI taken apart, see opened(). Change the trees in place, then save()."""
 
-    def __init__(self, vi: Path, main: str):
+    def __init__(self, vi: Path, main: lvheap.Taken):
         self._vi, self._main, self._name = vi, main, Path(main).name[:-4]
-        self._trees: dict[str, ET.ElementTree] = {}
-        self._written = False
+        self._trees: dict[str, ET.Element] = {}               # file name -> the tree that somebody may have changed
 
     def _file(self, part: str) -> bytes:
-        return lvheap.bundle_file(self._main, self._name + part)
+        return self._main.files[self._name + part]
 
     def _root(self, part: str) -> ET.Element:
-        if part not in self._trees:
-            self._trees[part] = ET.ElementTree(ET.fromstring(self._file(part)))
-        return self._trees[part].getroot()
+        name = self._name + part
+        if name not in self._trees:
+            self._trees[name] = ET.fromstring(self._main.files[name])
+        return self._trees[name]
 
     @property
     def diagram(self) -> ET.Element:
@@ -176,13 +183,10 @@ class Parts:
         """Every other section: link tables, settings, types."""
         return self._root(".xml")
 
-    @property
-    def folder(self) -> Path:
-        """Where the sections lie that are files of their own. They go there at the first use."""
-        if isinstance(self._main, lvheap.Taken) and not self._written:
-            self._main.write()
-            self._written = True
-        return Path(self._main).parent
+    def section(self, name: str) -> bytes | None:
+        """A section that is a file of its own, by the name that the main tree gives it in File=. An icon comes as the
+        engine's reader made it, which the engine's writer takes too."""
+        return self._main.files.get(name)
 
     def reader(self):
         """The engine's reader of this VI, a vi2aixml.Reader. Its trees are its own and are for reading only: it rewrites
@@ -196,31 +200,36 @@ class Parts:
         return max(int(u) for part in ("_BDHb.xml", "_FPHb.xml")
                    for u in re.findall(rb'\buid="(\d+)"', self._file(part)))
 
+    def packed(self) -> bytes:
+        """The bytes of the VI with the trees as they are now, see save(). Raises CannotRepack."""
+        try:
+            data = lvheap.pack(self._main, self._trees)
+        except RuntimeError as e:
+            raise CannotRepack(f"cannot write {self._vi.name}: {str(e)[-600:]}") from None
+        return padded(data)
+
     def save(self, to: Path | None = None) -> None:
         """Put the VI together again, with the trees as they are now, in its own place or as another file. When pylabview
         cannot do that it raises CannotRepack and leaves the file there as it was."""
         to = to or self._vi
-        folder = self.folder
-        for part, tree in self._trees.items():
-            tree.write(folder / (self._name + part), encoding="utf-8", xml_declaration=True)
+        data = self.packed()
         new = to.with_name(to.name + ".part~")
         try:
-            lvheap.rebuild(self._main, str(new))
-            new_size(new)
+            new.write_bytes(data)
             os.replace(new, to)
-        except RuntimeError as e:
-            raise CannotRepack(f"cannot write {to.name}: {str(e)[-600:]}") from None
         finally:
             new.unlink(missing_ok=True)
+
+
+def taken(vi: Path, data: bytes | None = None) -> Parts:
+    """A VI or a .ctl taken apart, from its file or from the bytes that a file of this name would hold."""
+    try:
+        return Parts(vi, lvheap.extract(str(vi)) if data is None else lvheap.taken(data, vi.name))
+    except (RuntimeError, OSError) as e:
+        raise Fail(f"cannot read {vi.name}: {str(e)[-600:]}") from None
 
 
 @contextlib.contextmanager
 def opened(vi: Path) -> Iterator[Parts]:
     """Take a VI or a .ctl apart for as long as the `with` lasts."""
-    with tempfile.TemporaryDirectory() as tmp:
-        try:
-            with lvheap.in_memory():
-                main = lvheap.extract(str(vi), tmp)
-        except RuntimeError as e:
-            raise Fail(f"cannot read {vi.name}: {str(e)[-600:]}") from None
-        yield Parts(vi, main)
+    yield taken(vi)

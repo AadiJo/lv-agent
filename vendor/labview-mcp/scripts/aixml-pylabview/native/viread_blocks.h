@@ -170,6 +170,8 @@ static void link_object(Node *list, Rd *r, const char *list_ident, Str fbase) {
         break;
     case L_RAISES: longjmp(raw_jmp, 1); /* pylabview does not read it */
     case L_RCFL: link_file(n, r, fbase); break;
+    case L_DSDS: link_offset(n, r); offsets(n, "DSOffsetList", r); break;
+    case L_OFFSET: link_offset(n, r); break;
     default: bail("link object %s", n->tag);
     }
 }
@@ -413,15 +415,19 @@ static void raw(Node *sec, Str fbase, const Section *s) {
     sidecar(sec, fname(fbase, ".bin"), 0, "bin", s->data, s->size);
 }
 
+/* B_ZBIN: a zlib coded block written raw, inflated, as pylabview writes a block it fails to parse. The compiled code
+   that a VI keeps (TM80, DFDS, VICD, GCDI, and the plain coded blocks beside them) is only carried along, never read. */
 enum { B_RAW, B_HEAP, B_TYPES, B_INT, B_TYPE, B_TITLE, B_TEXT, B_LIBN, B_RTSG, B_LINKS, B_FTAB, B_DTHP, B_LVSR, B_VERS,
-       B_BDPW, B_PRT, B_ICON, B_ICL4, B_ICL8, B_PICTURE, B_VITS, B_STR };
+       B_BDPW, B_PRT, B_ICON, B_ICL4, B_ICL8, B_PICTURE, B_VITS, B_STR, B_ZBIN };
 static const struct { char ident[5]; u8 how; } HOW[] = {
-    {"FPHb", B_HEAP}, {"BDHb", B_HEAP}, {"VCTP", B_TYPES}, {"MUID", B_INT}, {"FPSE", B_INT}, {"BDSE", B_INT},
+    {"FPHb", B_HEAP}, {"BDHb", B_HEAP}, {"VCTP", B_TYPES}, {"MUID", B_INT}, {"FPSE", B_INT}, {"BDSE", B_INT}, {"CCST", B_INT},
     {"CONP", B_TYPE}, {"CPC2", B_TYPE}, {"CPD2", B_TYPE}, {"TITL", B_TITLE}, {"HLPT", B_TEXT}, {"STRG", B_TEXT},
     {"LIBN", B_LIBN}, {"RTSG", B_RTSG}, {"LIvi", B_LINKS}, {"LIfp", B_LINKS}, {"LIbd", B_LINKS}, {"LIds", B_LINKS},
     {"FTAB", B_FTAB}, {"DTHP", B_DTHP}, {"LVSR", B_LVSR}, {"vers", B_VERS}, {"BDPW", B_BDPW}, {"PRT", B_PRT},
     {"ICON", B_ICON}, {"icl4", B_ICL4}, {"icl8", B_ICL8}, {"PNGI", B_PICTURE}, {"MNGI", B_PICTURE}, {"VITS", B_VITS}, {"STR", B_STR},
-    {"HIST", B_RAW}, {"CNST", B_RAW}, {"DSIM", B_RAW}, {"HLPW", B_RAW}, {"LPIN", B_RAW}, {"VINS", B_RAW}, {"VPDP", B_RAW}};
+    {"HIST", B_RAW}, {"CNST", B_RAW}, {"DSIM", B_RAW}, {"HLPW", B_RAW}, {"LPIN", B_RAW}, {"VINS", B_RAW}, {"VPDP", B_RAW},
+    {"TM80", B_ZBIN}, {"DFDS", B_ZBIN}, {"VICD", B_ZBIN}, {"GCDI", B_ZBIN}, {"GCPR", B_RAW}, {"CPMp", B_RAW},
+    {"BFAL", B_RAW}, {"SCSR", B_RAW}, {"DLDR", B_RAW}, {"FPTD", B_RAW}, {"NUID", B_RAW}, {"SUID", B_RAW}, {"BNID", B_RAW}};
 
 /* What parseRSRCSectionData and exportXMLSectionData do; a jump to raw_jmp makes the section raw. */
 static void parsed(int how, Node *sec, const Section *s, Str fbase) {
@@ -496,6 +502,11 @@ static void block(Node *elem, Block *b) {
             if (r32(&r) >= 0x01000000) bail("variant in VITS");
         }
         if (how == B_RAW || how == B_VITS) { raw(sec, fbase, s); continue; }
+        if (how == B_ZBIN) {
+            Rd z = inflate_section(s);
+            sidecar(sec, fname(fbase, ".bin"), 0, "bin", z.p, z.len);
+            continue;
+        }
         size_t at = out.len;
         Node was = *sec;
         Attr last = *sec->last_attr;

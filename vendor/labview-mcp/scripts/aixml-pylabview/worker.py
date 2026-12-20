@@ -30,6 +30,10 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 _CODE = {}          # script path -> (mtime, code object)
 _poisoned = False   # a hung in-process pylabview thread is still running
+# lv-agent patch: pylabview's LVxml replaces ElementTree's escaping for the whole process when it
+# is imported. Its escaping is kept here and put in place only while pylabview runs, so the XML
+# a command prints does not depend on whether pylabview ran before it in the same process.
+_their_escapes = None
 
 
 def _signature():
@@ -82,8 +86,9 @@ def _inproc_pylabview(args, timeout=120):
     """lvheap.run_pylabview without a process: readRSRC.py run as __main__ on a thread, its
     output captured. A thread that outlives `timeout` cannot be stopped - the process is then
     poisoned and the caller replaces it after this request."""
-    global _poisoned
+    global _poisoned, _their_escapes
     import lvheap
+    import xml.etree.ElementTree as ET
     script = lvheap._pylabview_argv()[-1]
     box = {}
     out, err = io.StringIO(), io.StringIO()
@@ -97,9 +102,14 @@ def _inproc_pylabview(args, timeout=120):
             err.write(traceback.format_exc())
             box["code"] = 1
 
+    ours = ET._escape_attrib, ET._escape_cdata
+    if _their_escapes:
+        ET._escape_attrib, ET._escape_cdata = _their_escapes
     t = threading.Thread(target=body, daemon=True)
     t.start()
     t.join(timeout)
+    _their_escapes = ET._escape_attrib, ET._escape_cdata
+    ET._escape_attrib, ET._escape_cdata = ours
     if t.is_alive():
         _poisoned = True
         raise RuntimeError("pylabview timed out after %d s: %s" % (timeout, " ".join(args)))

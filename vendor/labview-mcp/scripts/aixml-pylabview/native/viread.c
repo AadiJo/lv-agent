@@ -508,3 +508,92 @@ __declspec(dllexport) const char *viread(const u8 *data, u32 len, const char *na
 }
 __declspec(dllexport) void viread_free(char *p) { free(p); }
 __declspec(dllexport) const char *viread_reason(void) { return reason; }
+
+/* ---- constants in a diagram heap ---- */
+
+/* One bDConstDCO of a heap, as viread_consts gives it. Offsets count from the start of the heap's bytes. */
+typedef struct {
+    s32 dco_uid, ddo_uid;  /* -1: no uid attribute */
+    u32 item, head, end;   /* the ConstValue item: where it starts, where its size and content start, where it ends;
+                              item is 0xFFFFFFFF without one */
+    u32 twice;             /* the constant holds two ConstValue or two ddo items: patch nothing */
+} Const;
+
+/* Finds every bDConstDCO in the bytes of a BDHb heap (the inflated section: a u32 length, then the items), with the
+ * place of its ConstValue item, so a caller can put a new value there without decoding the heap. Walks the items by the
+ * rules of heap() and builds nothing. Gives an array of Const, which viread_free frees, or 0 with the reason in
+ * viread_reason(). */
+__declspec(dllexport) const char *viread_consts(const u8 *data, u32 len, size_t *size) {
+    typedef struct { const ClassInfo *owner; int is_const; Const c; } Open;
+    static Open stack[MAX_DEPTH];
+    const ClassInfo *const_class = 0;
+    for (u32 i = 0; i < CLASS_COUNT; i++)
+        if (CLASSES[i].name && !strcmp(CLASSES[i].name, "bDConstDCO")) const_class = &CLASSES[i];
+    const char *got = 0;
+    out = (Buf){0};
+    if (!setjmp(bail_jmp)) {
+        if (!const_class) bail("no bDConstDCO class");
+        Rd r = {data, len, 0};
+        u32 length = r32(&r), start = r.pos;
+        int depth = 0;
+        while (r.pos - start < length) {
+            u32 item = r.pos;
+            const u8 *cmd = rd(&r, 2);
+            u32 size = cmd[0] >> 5, has_attrs = cmd[0] >> 4 & 1, scope = cmd[0] >> 2 & 3, raw = cmd[1] | (cmd[0] & 3) << 8;
+            if (raw == 1023 || scope == 3) bail("heap tag %u, scope %u", raw, scope);
+            if (scope == 2) {
+                if (!depth) bail("heap closes twice");
+                Open *o = &stack[--depth];
+                if (o->is_const) put(&out, (const char *)&o->c, sizeof o->c);
+            }
+            const ClassInfo *owner = depth ? stack[depth - 1].owner : &CLASSES[DEFAULT_CLASS];
+            const TagInfo *tag = &TAGS[TAG_INDEX[owner->tags][raw]];
+            const ClassInfo *cls = 0;
+            s32 uid = -1;
+            if (has_attrs) {
+                u32 count = r8(&r);
+                if (count >= 254) bail("heap node with many attributes");
+                for (; count; count--) {
+                    s32 aid = (int8_t)r8(&r), v = (int16_t)r16(&r);
+                    if (v == -0x8000) v = (s32)r32(&r);
+                    if (aid == ATTR_class) {
+                        if (tag->flags & F_LISTBOX_STRINGS && !v) cls = &MULTI_DIM_CLASS;
+                        else if (v >= 0 && v < CLASS_COUNT) cls = &CLASSES[v];
+                        else bail("heap class %d", v);
+                    } else if (aid == ATTR_uid) uid = v;
+                }
+            }
+            u32 head = r.pos, n = size;
+            if (size == 5) bail("heap node with content None");
+            if (size == 0 || size == 7) n = 0;
+            else if (size == 6) {
+                n = r8(&r);
+                if (n == 255) n = r16(&r); else if (n == 254) n = r32(&r);
+                if (!n) bail("heap node with content None");
+            }
+            rd(&r, n);
+            if (scope == 2) continue;
+            Open *up = depth ? &stack[depth - 1] : 0;
+            if (up && up->is_const && tag->name) {
+                if (!strcmp(tag->name, "ddo")) {
+                    if (up->c.ddo_uid != -1) up->c.twice = 1;
+                    up->c.ddo_uid = uid;
+                } else if (!strcmp(tag->name, "ConstValue")) {
+                    if (up->c.item != 0xFFFFFFFF) up->c.twice = 1;
+                    up->c.item = item, up->c.head = head, up->c.end = r.pos;
+                }
+            }
+            if (scope == 0) {
+                if (depth == MAX_DEPTH) bail("heap too deep");
+                Open *o = &stack[depth++];
+                o->owner = cls ? cls : owner;
+                o->is_const = cls == const_class;
+                o->c = (Const){uid, -1, 0xFFFFFFFF, 0, 0, 0};
+            }
+        }
+        if (depth || r.pos != r.len || r.pos - start != length) bail("heap without an end");
+        *size = out.len;
+        got = out.p ? out.p : calloc(1, 1);
+    } else free(out.p);
+    return got;
+}

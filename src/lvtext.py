@@ -119,7 +119,8 @@ def pack(text: Full) -> str:
             if o == f"value:{u}.value" and _is_source(e, p):
                 del e.attrib["outputs"]
             else:
-                e.set("outputs", join((a, None) if b == f"{u}.{a}" else (a, b) for a, b in pairs(o)))
+                # one output without a name would leave "", which reads as no output: that one stays spelled out
+                e.set("outputs", join((a, None) if b == f"{u}.{a}" else (a, b) for a, b in pairs(o)) or o)
         elif _is_source(e, p):
             e.set("outputs", "-")
         if (i := e.get("inputs")) is not None:

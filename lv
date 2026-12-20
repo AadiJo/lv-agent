@@ -1,6 +1,6 @@
 #!/bin/sh
-# The same command for Git Bash and WSL. The usual paths are translated without another program: starting one takes
-# Git Bash some 50 ms, and there were five.
+# The same command for Git Bash, WSL, Linux and macOS. The usual paths are translated without another program: starting
+# one takes Git Bash some 50 ms, and there were five.
 me=$0
 [ -L "$me" ] && me=$(readlink -f "$me")
 case $me in
@@ -8,9 +8,10 @@ case $me in
     */*) here=$PWD/${me%/*} ;;
     *) here=$PWD ;;
 esac
-case $here in
-    /mnt/[a-z]/*) drive=${here#/mnt/} script=${drive%%/*}:/${drive#*/}/lvstart.py ;;
-    /[a-zA-Z]/*) drive=${here#/} script=${drive%%/*}:/${drive#*/}/lvstart.py ;;
-    *) script=$(wslpath -w "$here/lvstart.py" 2>/dev/null || cygpath -w "$here/lvstart.py") ;;
-esac
-exec "$here/vendor/labview-mcp/tools/pylabview/runtime/python.exe" "$script" "$@"
+# Neither Windows nor WSL, which starts Windows programs: no LabVIEW to talk to and no use for the bundled Python. The
+# commands that only read files run on this system's own Python, 3.12 or newer with Pillow.
+if [ "$OS" != Windows_NT ] && [ -z "$WSL_DISTRO_NAME" ] && [ ! -e /proc/sys/fs/binfmt_misc/WSLInterop ]; then
+    PYTHONPATH=$here/vendor/labview-mcp/tools/pylabview/runtime/app${PYTHONPATH:+:$PYTHONPATH} exec python3 "$here/lvstart.py" "$@"
+fi
+# lv.exe hands the command to the Python that waits with lv loaded, or runs it itself (see src/lv.c).
+exec "$here/lv.exe" "$@"

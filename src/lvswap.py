@@ -26,6 +26,7 @@ class Replacement:
     def __init__(self, vi: Path, lv: Session | None):
         self.vi, self.draft = vi, beside(vi, "draft")
         self._lv, self._old, self._trials = lv, beside(vi, "old").with_suffix(""), 1
+        self._made = [self.draft]                             # what __exit__ drops: each file costs an unlink
 
     def __enter__(self) -> "Replacement":
         if self._old.exists() and not self.vi.exists():       # lv once moved the VI away to swap it: killed there, this
@@ -36,7 +37,8 @@ class Replacement:
         return self
 
     def __exit__(self, *_) -> None:
-        self._clear()
+        for f in self._made:
+            drop(f)
 
     def _clear(self) -> None:
         drafts = [f for f in self.vi.parent.iterdir() if f.name.startswith(f"{self.vi.stem}.lv-draft")] if self.vi.parent.is_dir() else []
@@ -48,6 +50,7 @@ class Replacement:
         it, or forget it."""
         self._trials += 1
         trial = beside(self.vi, f"draft{self._trials}")
+        self._made.append(trial)
         if self.draft.exists():
             shutil.copyfile(self.draft, trial)
         return trial
@@ -66,7 +69,8 @@ class Replacement:
         if lv and found:
             self._pin(lv, found)
         lvfile.new_size(self.draft)
-        if was := vi.exists():
+        if was := vi.exists() and bool(found or callers):     # else nothing after the swap can fail, and it is atomic
+            self._made.append(self._old)
             shutil.copy2(vi, self._old)                       # with its date: LabVIEW's cache knows the VI by it
         try:
             os.replace(self.draft, vi)
@@ -88,6 +92,7 @@ class Replacement:
         reload moves nothing on the screen. LabVIEW writes these into a copy of what it has in memory, and the draft
         takes them from there. A draft that cannot take them stays as it is."""
         live, pinned = beside(self.vi, "live"), beside(self.vi, "pinned")
+        self._made += [live, pinned]
         with contextlib.suppress(Exception):
             if lv.save_shown(found, live) and _windows_from(live, self.draft, pinned) and lv.errors(pinned) == lv.errors(self.draft):
                 os.replace(pinned, self.draft)

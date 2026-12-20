@@ -37,8 +37,19 @@ def _same(path: str, state: State) -> bool:
     return _isdir(path) if state is True else _state(path) == state
 
 
+_own: int | None = None
+
+
 def own() -> int:
-    """A number that changes with lv's own code and tables."""
+    """A number that changes with lv's own code and tables. Worked out once in a process, which runs one command; lvwarm
+    makes sure that it still holds when its command comes."""
+    global _own
+    if _own is None:
+        _own = _files_of_own()
+    return _own
+
+
+def _files_of_own() -> int:
     files = []
     for folder in OWN:
         try:
@@ -135,20 +146,40 @@ def _answer(argv: list[str], cache: str) -> int:
     return code
 
 
-def start(argv: list[str]) -> None:
-    """Run a command line and end the process with its exit code."""
+def install():
+    """Load modules from now on from the pack of their compiled form, see lvmodules. None when there is no place for it."""
+    if not (base := os.environ.get("LOCALAPPDATA")):
+        return None
+    import lvmodules
+    pack = lvmodules.Pack(os.path.join(base, "lv-agent", "modules"))
+    sys.meta_path.insert(0, pack)
+    return pack
+
+
+def run(argv: list[str]) -> int:
+    """Run a command line, return its exit code."""
     base = os.environ.get("LOCALAPPDATA")
-    pack = None
-    if base:
-        import lvmodules
-        pack = lvmodules.Pack(os.path.join(base, "lv-agent", "modules"))
-        sys.meta_path.insert(0, pack)
     if base and argv and argv[0] in ("read", "find") and "-o" not in argv:
-        code = _answer(argv, os.path.join(base, "lv-agent"))
-    else:
-        import lv
-        code = lv.main(argv)
-        sys.stdout.flush()
+        return _answer(argv, os.path.join(base, "lv-agent"))
+    import lv
+    code = lv.main(argv)
+    sys.stdout.flush()
+    return code
+
+
+def start(argv: list[str]) -> None:
+    """Run a command line and end the process with its exit code. LV_PIPE is set by lv.exe when no warm Python waits
+    for its commands and lvwarm has room for one: one is started then for the next command. `lv mcp` serves commands
+    until stdin ends, see lvmcp."""
+    if argv == ["mcp"]:
+        import lvmcp
+        lvmcp.serve()
+    pipe = os.environ.pop("LV_PIPE", None)
+    pack = install()
+    if pipe:
+        import lvwarm
+        lvwarm.begin(pipe).join()
+    code = run(argv)
     if pack:
         pack.keep()
     os._exit(code)

@@ -189,7 +189,7 @@ HANDLERS = {
     "AX": "AXDT AXVT", "BSVR": "BSVR", "HEAPAPI": "DDPI DyOM FPPI PNOM TCPI", "DNHEAP": "DNDA", "DNVI": "DNVA", "H2CC": "H2CC",
     "V2CC": "V2CC", "OFFGI": "HXCI XCXI XNXI", "IUVI": "IUVI", "NEXF": "NEXF", "NSCR": "NSCR", "HEAPVI": "PUPV SVVI TDCC",
     "RCFL": "RCFL", "TYPED": "VICC VIPV", "BASIC": "VILB", "VIAPI": "VIPI", "VIVI": "VIVI", "GI": "VIXC VIXN",
-    "RAISES": "HpVL HpVr VIVl VIVr",
+    "RAISES": "HpVL HpVr VIVl VIVr", "DSDS": "DSDS", "OFFSET": "DSSV",  # lv-agent patch: the links of LIds
 }
 define("L_", ["UNKNOWN"] + list(HANDLERS))
 
@@ -207,7 +207,7 @@ for i, (_, idents) in enumerate(HANDLERS.items()):
         cls_handler[type(link(b"____", ident.encode()))] = i + 1
 src = inspect.getsource(LVlinkinfo.newLinkObject)
 idents = sorted({eval(m) for m in re.findall(r"b'[^']{4}'", src)})
-list_idents = [b"LVIN", b"LVCC", b"FPHP", b"BDHP"]
+list_idents = [b"LVIN", b"LVCC", b"FPHP", b"BDHP", b"VIDS"]  # lv-agent patch: VIDS, the list of LIds
 out.append("static const struct { char list[5], ident[5]; u8 handler; const char *doc; } LINKS[] = {")
 for lst in list_idents:
     for ident in idents:

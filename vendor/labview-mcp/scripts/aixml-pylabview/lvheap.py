@@ -254,14 +254,19 @@ def _failure_text(out, limit):
 KEEP_MB = 300
 
 
+def _kept_folder():
+    """The folder of the kept bundles. What else the engine keeps between processes lies beside it."""
+    base = os.environ.get("LABVIEWMCP_CACHE_DIR") or os.path.join(os.path.expanduser("~"), ".labviewmcp", "cache")
+    return os.path.join(base, "bundles")
+
+
 @functools.lru_cache(None)
 def _kept_bundles():
     """(The folder of the kept bundles, what this pylabview is)."""
-    base = os.environ.get("LABVIEWMCP_CACHE_DIR") or os.path.join(os.path.expanduser("~"), ".labviewmcp", "cache")
     app = os.path.join(os.path.dirname(PYLABVIEW_CMD), "app", "pylabview")
     with os.scandir(app) as files:
         stamp = sorted((f.name, f.stat().st_size, f.stat().st_mtime_ns) for f in files if f.name.endswith(".py"))
-    return os.path.join(base, "bundles"), repr(stamp).encode()
+    return _kept_folder(), repr(stamp).encode()
 
 
 @functools.lru_cache(None)
@@ -313,9 +318,9 @@ class Taken(str):
         taken.files = files
         return taken
 
-    def write(self):
-        """Put the files in the bundle's folder."""
-        folder = os.path.dirname(self)
+    def write(self, folder=None):
+        """Put the files in the bundle's folder, or in another one."""
+        folder = folder or os.path.dirname(self)
         for name, data in self.files.items():
             with open(os.path.join(folder, name), "wb") as f:
                 f.write(data.png() if isinstance(data, viread.Icon) else data)
@@ -346,10 +351,17 @@ def in_memory():
         _IN_MEMORY = before
 
 
-def extract(vi_path, out_dir, timeout=120):
-    """VI -> bundle in out_dir, see in_memory() for one that is not written there. Returns the main xml path."""
-    os.makedirs(out_dir, exist_ok=True)
+NOWHERE = "<memory>"  # the folder of a bundle that has none
+
+
+def extract(vi_path, out_dir=None, timeout=120):
+    """VI -> bundle in out_dir, see in_memory() for one that is not written there. Returns the main xml path.
+    lv-agent patch: with no out_dir the bundle is a Taken with no folder at all, whoever reads the VI."""
     name = os.path.basename(vi_path)
+    if out_dir is None:
+        with open(vi_path, "rb") as f:
+            return taken(f.read(), name, vi_path, timeout)
+    os.makedirs(out_dir, exist_ok=True)
     main = os.path.join(out_dir, os.path.splitext(name)[0] + ".xml")
     files = kept = None
     if os.path.isfile(vi_path):
@@ -361,10 +373,10 @@ def extract(vi_path, out_dir, timeout=120):
             kept = os.path.join(folder, hashlib.sha1(b"\0".join([stamp, name.encode("utf-8", "replace"), data])).hexdigest())
             files = _take_bundle(kept)
     if files is not None:
-        taken = Taken.at(main, files)
+        bundle = Taken.at(main, files)
         if not _IN_MEMORY:
-            taken.write()
-        return taken
+            bundle.write()
+        return bundle
     code, out = run_pylabview(["-x", "-i", vi_path, "-m", main], timeout=timeout)
     if code != 0 or not os.path.exists(main):
         raise RuntimeError("extract failed for %s: %s" % (vi_path, _failure_text(out, 2000)))
@@ -372,6 +384,63 @@ def extract(vi_path, out_dir, timeout=120):
         with contextlib.suppress(OSError):
             _keep_bundle(kept, {name: bundle_file(main, name) for name in os.listdir(out_dir)})
     return main
+
+
+def taken(data, name, vi_path=None, timeout=120):
+    """lv-agent patch: the bundle of the VI with these bytes and this file name, as a Taken with no folder. `vi_path` is
+    the file that holds the bytes, when there is one. Nothing is written, unless pylabview has to read the VI."""
+    import tempfile
+    stem = os.path.splitext(name)[0]
+    files = viread.read(data, stem)
+    if files is None:
+        folder, stamp = _kept_bundles()
+        kept = os.path.join(folder, hashlib.sha1(b"\0".join([stamp, name.encode("utf-8", "replace"), data])).hexdigest())
+        files = _take_bundle(kept)
+        if files is None:
+            with tempfile.TemporaryDirectory(prefix="lvheap_") as tmp:
+                if vi_path is None:
+                    vi_path = os.path.join(tmp, "in", name)
+                    os.mkdir(os.path.dirname(vi_path))
+                    with open(vi_path, "wb") as f:
+                        f.write(data)
+                out = os.path.join(tmp, "out")
+                os.mkdir(out)
+                main = os.path.join(out, stem + ".xml")
+                code, said = run_pylabview(["-x", "-i", vi_path, "-m", main], timeout=timeout)
+                if code != 0 or not os.path.exists(main):
+                    raise RuntimeError("extract failed for %s: %s" % (vi_path, _failure_text(said, 2000)))
+                files = {one: bundle_file(main, one) for one in os.listdir(out)}
+            with contextlib.suppress(OSError):
+                _keep_bundle(kept, files)
+    return Taken.at(os.path.join(NOWHERE, stem + ".xml"), files)
+
+
+def pack(bundle, changed=None, timeout=120):
+    """lv-agent patch: the bytes of the VI that a Taken makes, with the trees of `changed`, {file name: root element}, in
+    the place of the files of those names. A changed tree must hold what an XML file can: it is not written and read
+    again. No compiled code goes back, see rebuild(). Nothing is written, unless pylabview has to do the work."""
+    import lvpack
+    import tempfile
+    changed = changed or {}
+    name = os.path.basename(bundle)
+
+    def tree(one):
+        return changed[one] if one in changed else ET.XML(bundle.files[one])
+    main = tree(name)
+    if (code := main.find("VICD")) is not None:
+        main.remove(code)
+    try:
+        return lvpack.pack(main, bundle.files.__getitem__, tree)
+    except lvpack.Unknown:
+        pass
+    with tempfile.TemporaryDirectory(prefix="lvheap_") as tmp:
+        bundle.write(tmp)
+        for one, root in {**changed, name: main}.items():
+            ET.ElementTree(root).write(os.path.join(tmp, one), encoding="utf-8", xml_declaration=True)
+        vi = os.path.join(tmp, "new.vi")
+        rebuild(os.path.join(tmp, name), vi, timeout)
+        with open(vi, "rb") as f:
+            return f.read()
 
 
 def rebuild(main_xml, vi_path, timeout=120):
@@ -382,7 +451,7 @@ def rebuild(main_xml, vi_path, timeout=120):
     main = ET.parse(main_xml)
     if (code := main.getroot().find("VICD")) is not None:
         main.getroot().remove(code)
-        main.write(main_xml, encoding="utf-8", xml_declaration=True)
+        main.write(str(main_xml), encoding="utf-8", xml_declaration=True)  # a Taken has a write() of its own
     # lv-agent patch: lvpack gives the same bytes about 50 times faster. What it does not know goes to pylabview.
     import lvpack
     folder = os.path.dirname(main_xml)
@@ -521,16 +590,27 @@ class Bundle:
     # file embeds. None here - the composer copies a callee's types as they stand.
     typedef_resolver = None
 
-    def tree(self, flat_id, snapshot=False):
+    def tree(self, flat_id, snapshot=False, shared=False):
         """A flat TypeDesc with every child reference inlined, recursively. A reference past
         the end of the list (NI's Set Collection - Word Counting.vi: a set type) comes back as
         an Unknown type, which the reader reports, instead of ending the whole read.
 
         A linked TYPEDEF comes back as its .ctl defines it when a typedef_resolver is set, unless
-        `snapshot`: then as this file embeds it - the type its saved DATA is flattened against."""
+        `snapshot`: then as this file embeds it - the type its saved DATA is flattened against.
+
+        lv-agent patch: `shared` gives the one tree that every caller with it gets, which nobody may change: the reader's
+        tid_tree. Copying it for each terminal took half of a robot VI's read."""
         if not 0 <= flat_id < len(self.flat):
             return ET.Element("TypeDesc", {"Type": "Unknown", "Format": "inline", "ref.TypeID": str(flat_id)})
-        return self._inline(self.flat[flat_id], snapshot)
+        # lv-agent patch: each type is inlined once for each resolver, and the caller gets a copy it may change. A robot
+        # VI's 500 terminals inlined the same few types again and again, 32,000 times for one read.
+        trees = self.__dict__.get("_trees")
+        if trees is None or trees[0] is not self.typedef_resolver:
+            trees = self._trees = (self.typedef_resolver, {})
+        key = (flat_id, snapshot)
+        if key not in trees[1]:
+            trees[1][key] = self._inline(self.flat[flat_id], snapshot)
+        return trees[1][key] if shared else _clone(trees[1][key])
 
     def _inline(self, src, snapshot=False):
         if not snapshot and self.typedef_resolver is not None and src.get("Type") == "TypeDef":
@@ -540,10 +620,16 @@ class Bundle:
         out = ET.Element("TypeDesc", {k: v for k, v in src.attrib.items()})
         for child in src:
             if child.tag != "TypeDesc":
-                out.append(copy.deepcopy(child))
+                out.append(_clone(child))
                 continue
             if child.get("TypeID") is not None:
-                sub = self.tree(int(child.get("TypeID")), snapshot)
+                # lv-agent patch: a new top for the reference's own attributes, over the children of the shared tree.
+                # What this returns goes into the cache of tree(), which nobody changes; deep copies of each level
+                # made a robot VI's types 30 times as many elements to copy.
+                shared = self.tree(int(child.get("TypeID")), snapshot, shared=True)
+                sub = ET.Element(shared.tag, shared.attrib)
+                sub.text = shared.text
+                sub.extend(list(shared))
                 for k, v in child.attrib.items():
                     if k != "TypeID":
                         sub.set("ref." + k, v)
@@ -566,8 +652,8 @@ class Bundle:
                 out.append(self._inline(child, snapshot))
         return out
 
-    def heap_type_tree(self, heap_tid, snapshot=False):
-        return self.tree(self.flat_of_heap(heap_tid), snapshot)
+    def heap_type_tree(self, heap_tid, snapshot=False, shared=False):
+        return self.tree(self.flat_of_heap(heap_tid), snapshot, shared)
 
 
 class RawTypeError(Exception):
@@ -807,6 +893,15 @@ def set_typeids(el, tids):
 # composer left the donor's number in place, it named whatever that number was in the new VI (a
 # Boolean in the probe), and loading the VI logged "bad mutex verifier in ThMutexDestroy" and hung
 # every later COM call. connectorTM, omidTypeDesc and dataTypeDesc are set explicitly where used.
+def _clone(e):
+    """lv-agent patch: copy.deepcopy of an element whose attributes and text are strings, without its memo, which took
+    most of a big read: inlining the types of a robot VI's 500 terminals copied 70,000 elements."""
+    out = ET.Element(e.tag, e.attrib)
+    out.text, out.tail = e.text, e.tail
+    out.extend([_clone(child) for child in e])
+    return out
+
+
 TYPEID_TAGS = ("typeDesc", "histTD")
 
 

@@ -13,6 +13,7 @@ import ctypes
 import functools
 import hashlib
 import os
+from _md5 import md5  # lv-agent patch: Python's own, hashlib.md5 loads OpenSSL first, 1.3 ms of each edit
 import re
 import struct
 import sys
@@ -351,7 +352,7 @@ TYPE_ENCODERS = {
 
 
 class Links:
-    """A link block (LIvi, LIfp, LIbd): the files the VI refers to, for LabVIEW's loader.
+    """A link block (LIvi, LIfp, LIbd, LIds): the files the VI refers to, for LabVIEW's loader.
     Each encoder appends to `out`, which starts at the block, because links pad by their place in it."""
 
     def __init__(self, vi):
@@ -438,6 +439,15 @@ class Links:
         self.typed(elem, out, "TypedLinkOffsetList")
         out += u32(int(elem.get("VILinkProp2"), 0))
 
+    def data_space(self, elem, out, *tags):
+        """lv-agent patch: a link of the data space (LIds): a typed link and the places that use it."""
+        self.typed(elem, out, "LinkOffsetList", *tags)
+        out += self.offsets(elem)
+
+    def data_space_to_data_space(self, elem, out):
+        self.data_space(elem, out, "DSOffsetList")
+        out += self.offsets(elem, "DSOffsetList")
+
     def control(self, elem, out):
         self.typed(elem, out, "LinkOffsetList")
         out += self.offsets(elem) + self.properties(elem)
@@ -488,8 +498,8 @@ class Links:
 
 LINK_ENCODERS = {
     "VIVI": Links.vi_to_vi, "VIPV": Links.typed, "VICC": Links.typed, "TDCC": Links.heap_to_vi, "PUPV": Links.heap_to_vi, "SVVI": Links.heap_to_vi,
-    "IUVI": Links.subvi, "XCXI": Links.control, "VIXC": Links.vi_to_control, "VIXN": Links.vi_to_control, "NEXF": Links.library_function,
-    "VILB": Links.basic, "VIPI": Links.method, "BSVR": Links.static_vi,
+    "IUVI": Links.subvi, "XCXI": Links.control, "XNXI": Links.control, "HXCI": Links.control, "VIXC": Links.vi_to_control, "VIXN": Links.vi_to_control, "NEXF": Links.library_function,
+    "VILB": Links.basic, "VIPI": Links.method, "BSVR": Links.static_vi, "DSSV": Links.data_space, "DSDS": Links.data_space_to_data_space,
     **dict.fromkeys(("DyOM", "PNOM", "FPPI", "DDPI", "VRPI", "TCPI"), Links.heap_to_method),
 }
 
@@ -561,7 +571,9 @@ class Heaps:
 
 
 def pixels(png):
-    """The palette indexes of a 32 x 32 icon PNG, one byte each."""
+    """The palette indexes of a 32 x 32 icon PNG, one byte each. A viread.Icon holds them as they are."""
+    if hasattr(png, "png"):
+        return bytes(png[768:])
     if png[:8] != b"\x89PNG\r\n\x1a\n" or png[12:16] != b"IHDR" or struct.unpack(">IIBBBBB", png[16:29]) != (32, 32, 8, 3, 0, 0, 0):
         raise Unknown("icon")
     at, packed = 33, b""
@@ -726,6 +738,8 @@ class Vi:
                 return self.file(section) + bytes(int(section.get("PaddingLength", "0"), 0))
         elif fmt == "bin" and ident in BINARY:
             return self.file(section)
+        elif fmt == "bin" and ident in ZIPPED:
+            return zipped(self.file(section))
         elif fmt == "inline" and ident in BLOCK_ENCODERS:
             return BLOCK_ENCODERS[ident](self, section)
         raise Unknown("%s in format %s" % (ident.decode(), fmt))
@@ -846,22 +860,26 @@ class Vi:
         only(section, "Password")
         elem, = section
         text = elem.get("Text")
-        first = bytes.fromhex(elem.attrib["Hash"]) if text is None else hashlib.md5(self.encode(text)).digest()
+        first = bytes.fromhex(elem.attrib["Hash"]) if text is None else md5(self.encode(text)).digest()
         salt = elem.get("SaltFlatTypeID")
         salt = bytes.fromhex(elem.attrib["SaltData"]) if salt is None else struct.pack("<III", *self.types.terminals(int(salt, 0)))
         owners = b":".join([self.text(child) for child in self.single(blocks[b"LIBN"])]) if b"LIBN" in blocks else b""
-        second = hashlib.md5(first + owners + self.done[b"LVSR"] + salt).digest()
-        return first + second + hashlib.md5(second + hashlib.md5(diagram).digest()).digest()
+        second = md5(first + owners + self.done[b"LVSR"] + salt).digest()
+        return first + second + md5(second + md5(diagram).digest()).digest()
 
 
 STAGES = {"unknown": 0, "development": 1, "alpha": 2, "beta": 3, "release": 4}
 ICON_BITS = {b"ICON": 1, b"icl4": 4, b"icl8": 8}
-BINARY = {b"FPEx", b"BDEx", b"HIST", b"VPDP", b"VITS", b"PICC", b"DSIM", b"HLPW", b"HLPU", b"HBIN", b"HBUF", b"BKMK", b"VINS"}
+BINARY = {b"FPEx", b"BDEx", b"HIST", b"VPDP", b"VITS", b"PICC", b"DSIM", b"HLPW", b"HLPU", b"HBIN", b"HBUF", b"BKMK", b"VINS",
+          # lv-agent patch: the compiled code that a VI keeps, carried along as viread gives it. Plain coded blocks here,
+          # zlib coded ones in ZIPPED: the coding of LabVIEW 2026, the only version that lv writes.
+          b"GCPR", b"CPMp", b"BFAL", b"SCSR", b"DLDR", b"FPTD", b"NUID", b"SUID", b"BNID", b"CNST", b"LPIN"}
+ZIPPED = {b"TM80", b"DFDS", b"VICD", b"GCDI"}
 BLOCK_ENCODERS = {
-    **dict.fromkeys((b"MUID", b"FPSE", b"BDSE"), Vi.value),
+    **dict.fromkeys((b"MUID", b"FPSE", b"BDSE", b"CCST"), Vi.value),
     **dict.fromkeys((b"CONP", b"CPC2"), Vi.type_id),
     b"LIvi": functools.partial(Vi.links, default=b"LVIN"), b"LIfp": functools.partial(Vi.links, default=b"FPHP"),
-    b"LIbd": functools.partial(Vi.links, default=b"BDHP"),
+    b"LIbd": functools.partial(Vi.links, default=b"BDHP"), b"LIds": functools.partial(Vi.links, default=b"VIDS"),
     b"RTSG": Vi.guids, b"vers": Vi.release, b"STRG": Vi.long_strings, b"HLPT": Vi.long_string,
     b"TITL": Vi.short_string, b"LIBN": Vi.libraries, b"FTAB": Vi.fonts, b"PRT ": Vi.printing,
 }

@@ -1,0 +1,63 @@
+<VI _name="edit.vi" description="Changes a diagram in memory in one run: deletes objects and wires, moves objects in from another VI, then draws wires between terminals. Every number is the uid of an object in the heap.">
+ <Control _name="path" type="path" uid="1" value=""/>
+ <Control _name="from" type="path" uid="2" value=""/>
+ <Control _name="ends" type="array{int32}" uid="3" value="[]"/>
+ <Control _name="deletes" type="array{int32}" uid="5" value="[]"/>
+ <Control _name="grafts" type="array{int32}" uid="6" value="[]"/>
+ <Control _name="owners" type="array{int32}" uid="7" value="[]"/>
+ <Control _name="places" type="array{cluster{int32.Left,int32.Top}}" uid="8" value=""/>
+ <Control _name="sources" type="array{int32}" uid="9" value="[]"/>
+ <Control _name="sinks" type="array{int32}" uid="10" value="[]"/>
+ <Node _name="Open VI Reference" uid="20" inputs="vi path:1,error in (no error):" outputs="vi reference,error out"/>
+ <Node _name="Open VI Reference" uid="21" inputs="vi path:2,error in (no error):20.error out" outputs="vi reference,error out"/>
+ <Constant type="ref{LV.Terminal}" uid="22" value=""/>
+ <Structure _name="For Loop" uid="100" label="the terminals that the wires go between">
+  <Tunnel _id="In1" uid="101" mode="index" in="3"/>
+  <Tunnel _id="In2" uid="103" in="20.vi reference"/>
+  <Tunnel _id="In3" uid="105" in="22"/>
+  <ShiftReg uid="106">
+   <Left inputs="value:21.error out" outputs="value" uid="107"/>
+   <Right inputs="value:112.error out" outputs="value" uid="108"/>
+  </ShiftReg>
+  <Call target="UID to GObject Reference.vi" uid="111" inputs="Owning VI:103,UID:101,error in (no error):107" outputs="error out,dup Owning VI:,GObject"/>
+  <Node _name="To More Specific Class" uid="112" inputs="target class:105,reference:111.GObject,error in:111.error out" outputs="specific class reference,error out"/>
+  <Tunnel _id="Out1" uid="113" mode="index" in="112.specific class reference"/>
+ </Structure>
+ <Structure _name="For Loop" uid="200" label="delete">
+  <Tunnel _id="In1" uid="201" mode="index" in="5"/>
+  <Tunnel _id="In2" uid="202" in="20.vi reference"/>
+  <ShiftReg uid="203">
+   <Left inputs="value:108" outputs="value" uid="204"/>
+   <Right inputs="value:211.error out" outputs="value" uid="205"/>
+  </ShiftReg>
+  <Call target="UID to GObject Reference.vi" uid="210" inputs="Owning VI:202,UID:201,error in (no error):204" outputs="error out,dup Owning VI:,GObject"/>
+  <Node _name="Invoke Node" uid="211" target="Delete" type="{LV.GObject}" inputs="reference:210.GObject,error in (no error):210.error out" outputs="reference out:,error out"/>
+ </Structure>
+ <Structure _name="For Loop" uid="300" label="move in">
+  <Tunnel _id="In1" uid="301" mode="index" in="6"/>
+  <Tunnel _id="In2" uid="302" mode="index" in="7"/>
+  <Tunnel _id="In3" uid="303" mode="index" in="8"/>
+  <Tunnel _id="In4" uid="304" in="20.vi reference"/>
+  <Tunnel _id="In5" uid="305" in="21.vi reference"/>
+  <ShiftReg uid="306">
+   <Left inputs="value:205" outputs="value" uid="307"/>
+   <Right inputs="value:312.error out" outputs="value" uid="308"/>
+  </ShiftReg>
+  <Call target="UID to GObject Reference.vi" uid="310" inputs="Owning VI:305,UID:301,error in (no error):307" outputs="error out,dup Owning VI:,GObject"/>
+  <Call target="UID to GObject Reference.vi" uid="311" inputs="Owning VI:304,UID:302,error in (no error):310.error out" outputs="error out,dup Owning VI:,GObject"/>
+  <Node _name="Invoke Node" uid="312" target="Move" type="{LV.GObject}" inputs="reference:310.GObject,error in (no error):311.error out,position:303,owner:311.GObject,duplicate:" outputs="reference out:,error out"/>
+ </Structure>
+ <Structure _name="For Loop" uid="400" label="wire">
+  <Tunnel _id="In1" uid="401" mode="index" in="9"/>
+  <Tunnel _id="In2" uid="402" mode="index" in="10"/>
+  <Tunnel _id="In3" uid="403" in="113"/>
+  <ShiftReg uid="404">
+   <Left inputs="value:308" outputs="value" uid="405"/>
+   <Right inputs="value:412.error out" outputs="value" uid="406"/>
+  </ShiftReg>
+  <Node _name="Index Array" uid="410" inputs="array:403,index:401" outputs="element"/>
+  <Node _name="Index Array" uid="411" inputs="array:403,index:402" outputs="element"/>
+  <Node _name="Invoke Node" uid="412" target="Connect Wire" type="{LV.Terminal}" inputs="reference:411.element,error in (no error):405,Wire Source:410.element,Auto Wire? (T):,Wiring Specs:,Auto Route? (F):" outputs="reference out:,error out"/>
+ </Structure>
+ <Indicator _name="error" type="cluster{bool.status,int32.code,string.source}" uid="999" value="[false,0,]" in="406"/>
+</VI>
