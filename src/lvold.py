@@ -43,8 +43,8 @@ class Old:
                 raise ValueError(f"{vi.name} has no front panel or no block diagram")
             fp, bd = r.b.fp, r.b.bd
             vi2aixml.set_typedef_ctls(root, r.b.main, str(vi))
-            self.files = {s: (f.folder / s.get("File")).read_bytes() for s in r.b.main.iter("Section") if s.get("File")
-                          and (f.folder / s.get("File")).is_file()}
+            self.files = {s: data for s in r.b.main.iter("Section") if s.get("File")
+                          and (data := f.section(s.get("File"))) is not None}
             self.sections = self.named(r.b.main)
             self.shift, self.pages = {}, {}
             self.controls = self.cut(r.b)

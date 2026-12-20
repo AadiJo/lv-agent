@@ -1,7 +1,9 @@
 """The native reader of VIs, native/viread.dll: the bytes of a VI -> the files that `pylabview -x` writes for it, in memory.
 
 read() is all that lvheap needs. The DLL answers with the same bytes as pylabview or not at all: it gives up on a VI that
-has anything it does not know, and then pylabview has to read that VI.
+has anything it does not know, and then pylabview has to read that VI. One exception: the compiled code that a VI keeps
+(TM80, DFDS, VICD, GCDI and the plain coded blocks beside them, viread_blocks.h) comes out as a raw section of the
+decoded bytes, where pylabview parses some of it. Nothing reads it, and lvpack writes it back as it was.
 """
 import ctypes
 import functools
@@ -34,6 +36,8 @@ def _dll():
     dll.viread.restype = ctypes.c_void_p
     dll.viread_free.argtypes = [ctypes.c_void_p]
     dll.viread_free.restype = None
+    dll.viread_consts.argtypes = [ctypes.c_char_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_size_t)]
+    dll.viread_consts.restype = ctypes.c_void_p
     dll.viread_reason.argtypes = []
     dll.viread_reason.restype = ctypes.c_char_p
     return dll
@@ -63,6 +67,33 @@ def read(data, base):
         pos = start + data_size
         files[records[start - name_size:start].decode()] = Icon(records[start:pos]) if kind else records[start:pos]
     return files
+
+
+class Const:
+    """A bDConstDCO of a diagram heap: its uid and its ddo's (-1: none), and where its ConstValue item starts (None:
+    it has none), where that item's size and content start, and where it ends. twice: it has two such items."""
+    __slots__ = ("dco_uid", "ddo_uid", "item", "head", "end", "twice")
+
+    def __init__(self, dco_uid, ddo_uid, item, head, end, twice):
+        self.dco_uid, self.ddo_uid, self.head, self.end, self.twice = dco_uid, ddo_uid, head, end, twice
+        self.item = None if item == 0xFFFFFFFF else item
+
+
+def consts(heap):
+    """The constants of the bytes of a BDHb heap as the section holds them inflated, or None when the DLL cannot walk
+    them, why() then says the reason."""
+    dll = _dll()
+    if dll is None or len(heap) >= 1 << 31:
+        return None
+    size = ctypes.c_size_t()
+    at = dll.viread_consts(heap, len(heap), ctypes.byref(size))
+    if not at:
+        return None
+    try:
+        records = ctypes.string_at(at, size.value)
+    finally:
+        dll.viread_free(at)
+    return [Const(*one) for one in struct.iter_unpack("<iiIIII", records)]
 
 
 def why():

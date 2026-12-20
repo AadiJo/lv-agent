@@ -9,7 +9,8 @@
                                                          below="UID" on one new element places it and what is wired
                                                          to it. push="right" or push="down" on it makes the room:
                                                          what lies past it moves on, as with Ctrl+drag.
-                                                         Constants and comments go in without a rebuild.
+                                                         Constants, comments, nodes, calls and wires change
+                                                         where they lie. Other edits rebuild the diagram.
                                                          Notes tell what is left out, overlaps, or had to grow
   lv check X.vi|DIR...                                   does LabVIEW accept it, and if not, why
   lv run   X.vi ["control=json" ...] [--seconds N] [--probe UID[.TERMINAL]]... [--png FILE] [--data FILE]
@@ -457,6 +458,8 @@ def _usage(name):
 def _full_speed():
     """Keep this process on the fast cores. After some 2 s Windows moves a program without a window of its own to the
     efficiency cores, which take twice as long."""
+    if sys.platform != "win32":
+        return
     import ctypes
     kernel = ctypes.windll.kernel32
     kernel.GetCurrentProcess.restype = ctypes.c_void_p

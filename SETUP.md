@@ -65,6 +65,20 @@ pictures in `%LOCALAPPDATA%\lv-agent\selftest`. Open both pictures and look at t
 
 Now read [SKILL.md](SKILL.md), it is the manual of the tool. Start a new session, so that the agent loads the skill.
 
+## The MCP server
+
+An agent on Windows can also call `lv` as a tool of an MCP server. Each command then starts no process, some 20 ms less
+for each. Ask the user first, then add it with the full path of the clone:
+
+```powershell
+claude mcp add --scope user lv -- <clone>\lv.exe mcp
+codex mcp add lv -- <clone>\lv.exe mcp
+```
+
+The tool `lv` takes the arguments of the command as a list, and `cwd` for relative paths. The skill stays: it is the
+manual, and it tells the agent to use the tool when it is there. This server is not one of the older LabVIEW tools of
+step 2.
+
 ## Agents in WSL
 
 The setup links the skill for Claude Code and Codex on Windows. In WSL, link the Windows clone once more:
@@ -79,8 +93,10 @@ For another agent, put this line in its instructions file: "For LabVIEW `.vi` fi
 
 ## Update and remove
 
-`git pull` in the clone updates the tool. To remove it, delete the `labview` links in the agents' `skills` folders (the link,
-not what it points to), the clone, and `%LOCALAPPDATA%\lv-agent`. LabVIEW and the add-ons are ordinary installs of their own.
+`git pull` in the clone updates the tool. Close the agent sessions that use the MCP server first: Windows does not let git
+replace an `lv.exe` that runs. To remove it, delete the `labview` links in the agents' `skills` folders (the link,
+not what it points to), the MCP server if you added it (`claude mcp remove --scope user lv`, `codex mcp remove lv`), the
+clone, and `%LOCALAPPDATA%\lv-agent`. LabVIEW and the add-ons are ordinary installs of their own.
 
 ## When something fails
 

@@ -36,7 +36,7 @@ $Systemcore = Join-Path $PSScriptRoot 'vendor\systemcore-deploy\1'
 
 $Nipkg = Join-Path $env:ProgramFiles 'National Instruments\NI Package Manager\nipkg.exe'
 $AddOns = Join-Path $env:ProgramFiles 'NI\LVAddons'
-$Lv = Join-Path $PSScriptRoot 'lv.cmd'
+$Lv = Join-Path $PSScriptRoot 'lv.exe'
 
 # ---- what is there ---------------------------------------------------------------------------------------------------
 
@@ -216,7 +216,7 @@ if ($steps -contains 'labview' -and -not $AcceptNILicense) {
   Write-Host "`nNothing changed. Installing LabVIEW accepts NI's license agreements. Ask the user, then add -AcceptNILicense."
   exit 1
 }
-if (Get-Process LabVIEW -ErrorAction SilentlyContinue) { & "$PSScriptRoot\lv.cmd" quit | Out-Null }  # the one lv keeps open has no window to close
+if (Get-Process LabVIEW -ErrorAction SilentlyContinue) { & $Lv quit | Out-Null }  # the one lv keeps open has no window to close
 if (($steps | Where-Object { $_ -ne 'skill' }) -and (Get-Process LabVIEW -ErrorAction SilentlyContinue)) {
   Write-Host "`nNothing changed. LabVIEW is open: ask the user to save and close it, then run this again."
   exit 1

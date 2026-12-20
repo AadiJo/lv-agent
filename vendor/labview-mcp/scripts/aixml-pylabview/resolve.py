@@ -526,15 +526,18 @@ class Resolver:
 
     @staticmethod
     def _sort(listing, files, owners, llbs=None):
+        # lv-agent patch: the folder and its separator once per folder, not os.path.join per name. The
+        # installation's 27 000 names took some 35 ms that way, which the first subVI call of a process paid.
         for dirpath, _time, names in listing:
+            pre = dirpath if dirpath.endswith(("\\", "/")) else dirpath + os.sep
             for f in names:
                 low = f.lower()
                 if low.endswith(VI_EXT):
-                    files.setdefault(low, []).append(os.path.join(dirpath, f))
+                    files.setdefault(low, []).append(pre + f)
                 elif low.endswith(OWNER_EXT):
-                    owners.setdefault(low, []).append(os.path.join(dirpath, f))
+                    owners.setdefault(low, []).append(pre + f)
                 elif llbs is not None:
-                    llbs.append(os.path.join(dirpath, f))
+                    llbs.append(pre + f)
 
     def _in_llbs(self, name, llbs):
         """Virtual paths (<container>\\<member>) of every .llb container holding `name`."""

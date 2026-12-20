@@ -251,6 +251,8 @@ class Session:
     A LabVIEW that lv did not start is never killed. Commands that run at the same time take turns."""
 
     def __enter__(self) -> "Session":
+        if sys.platform != "win32":
+            raise Fail("this needs LabVIEW, and lv reaches LabVIEW only on Windows. Here lv can read, find, grep and diff, and write with --no-check")
         CACHE.mkdir(parents=True, exist_ok=True)
         self.lock = (CACHE / "lock").open("a+")
         for left in range(1200, -1, -1):
@@ -368,6 +370,40 @@ class Session:
                 failed, code, source = _ask(app, h, {"path": str(vi)} | {k: _variants(x) for k, x in inputs.items()}, "error")[0]
                 if failed:
                     raise Fail(f"LabVIEW refuses {name} {inputs}: {code} {source}")
+            v.SaveInstrument()
+        self._call(go)
+
+    def edit(self, vi: Path, deletes: Iterable[int] = (), wires: Iterable[tuple[int, int]] = (), donor: Path | None = None,
+             grafts: Iterable[tuple[int, int, tuple[int, int]]] = ()) -> None:
+        """Change the diagram of the VI where it lies, and save it. In this order: delete the objects and wires
+        `deletes`, move each of `grafts`, (its uid in the VI `donor`, the uid of the diagram it goes to, (x, y) there),
+        in, and draw the `wires`, (terminal of the source, terminal of the sink). Every number is a uid of the heap.
+        What the edit does not name keeps its uid and its place. The VI is saved also when LabVIEW refuses a step,
+        because one that leaves memory changed asks to be saved: throw the file away then."""
+        helper = helper_vi("edit")
+        deletes, wires, grafts = list(deletes), list(wires), list(grafts)
+        ends = list(dict.fromkeys(t for w in wires for t in w))
+
+        def go(app):
+            v = _open(app, vi)
+            d = _open(app, donor) if donor else None
+            failed, code, source = _ask(app, helper, {
+                "path": str(vi), "from": str(donor or vi), "ends": ends, "deletes": deletes,
+                "grafts": [g[0] for g in grafts], "owners": [g[1] for g in grafts],
+                "places": _variants([[int(x), int(y)] for _, _, (x, y) in grafts]),
+                "sources": [ends.index(a) for a, _ in wires], "sinks": [ends.index(b) for _, b in wires]}, "error")[0]
+            v.SaveInstrument()
+            if d is not None:
+                d.SaveInstrument()
+            if failed:
+                raise Fail(f"LabVIEW refuses the edit: {code} {source}")
+        self._call(go)
+
+    def describe(self, vi: Path, text: str) -> None:
+        """Give the VI this description, the one of File > VI Properties > Documentation, and save it."""
+        def go(app):
+            v = _open(app, vi)
+            v.Description = text
             v.SaveInstrument()
         self._call(go)
 

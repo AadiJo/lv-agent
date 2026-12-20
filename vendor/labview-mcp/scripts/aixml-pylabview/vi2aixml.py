@@ -15,6 +15,7 @@ so nothing is dropped in silence.
 """
 import contextlib
 import copy
+import functools
 import html
 import json
 import math
@@ -655,6 +656,25 @@ RECORD_TAGS = tuple(t.encode() for t in (
 ).split())
 
 
+def _rsrc_section(data, ident):
+    """lv-agent patch: the bytes of the first section of block `ident` (b"LIvi") in a resource file, a VI or an instance
+    that a VI embeds; None when it has no such block. The layout is the one lvpack.Vi.container writes."""
+    try:
+        if data[:4] != b"RSRC":
+            return None
+        info, _size, start = struct.unpack_from(">III", data, 16)
+        at = info + struct.unpack_from(">I", data, info + 44)[0]
+        for k in range(struct.unpack_from(">I", data, at)[0] + 1):
+            name, _count, first = struct.unpack_from(">4sII", data, at + 4 + 12 * k)
+            if name == ident:
+                where = start + struct.unpack_from(">I", data, at + first + 12)[0]
+                size, = struct.unpack_from(">I", data, where)
+                return data[where + 4:where + 4 + size] if where + 4 + size <= len(data) else None
+    except struct.error:
+        pass
+    return None
+
+
 def _pascal_names(data, j, n):
     """n Pascal strings from j: ([bytes], index after them), or (None, j) when they overrun."""
     names = []
@@ -848,16 +868,15 @@ def callee_slots(path):
     if path in _CALLEE_SLOTS:
         return _CALLEE_SLOTS[path]
     out = {}
-    tmp = tempfile.mkdtemp(prefix="callee_")
     try:
-        cp = os.path.join(tmp, "c" + os.path.splitext(path)[1])
         real = path
         if not os.path.exists(real):
             # a member of an .llb CONTAINER file, its path running through the .llb
             import resolve
             real = resolve.materialize(path) or path
-        shutil.copyfile(real, cp)
-        b = lvheap.Bundle(lvheap.extract(cp, tmp))
+        # lv-agent patch: read in memory, kept after the first time. A copy in a folder of its own ran pylabview on
+        # every read of a file that the native reader cannot read.
+        b = lvheap.Bundle(lvheap.extract(real))
         dcos = {e.get("uid"): e for e in b.fp.iter("SL__arrayElement") if e.get("class") == "fPDCO"}
         cons = next(b.fp.iter("cons"), None)
         cursor = 0
@@ -871,8 +890,6 @@ def callee_slots(path):
             cursor += 1
     except Exception:
         out = {}
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
     _CALLEE_SLOTS[path] = out
     return out
 
@@ -955,10 +972,9 @@ def _ctl_typedef(path, chain=()):
         return _TYPEDEF_CACHE[key]
     if key in chain:
         return None, {}, "it contains itself through its links"
-    tmp = tempfile.mkdtemp(prefix="typedef_")
     result = (None, {}, None)
     try:
-        b = lvheap.Bundle(lvheap.extract(path, tmp), collections=True)
+        b = lvheap.Bundle(lvheap.extract(path), collections=True)  # lv-agent patch: in memory, nothing written
         libs = [l.text.strip() for l in b.main.findall("LIBN/Section/Library") if (l.text or "").strip()]
         links = TypedefLinks(b, path, libs, chain + (key,))
         b.typedef_resolver = links
@@ -968,8 +984,6 @@ def _ctl_typedef(path, chain=()):
                   None if tree is not None else "it has no connector pane type")
     except Exception as ex:
         result = (None, {}, "%s: %s" % (type(ex).__name__, str(ex)[:300]))
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
     _TYPEDEF_CACHE[key] = result
     return result
 
@@ -1095,10 +1109,9 @@ def callee_pane(path):
         return None, "the file is gone"
     if key in _CALLEE_PANES:
         return _CALLEE_PANES[key]
-    tmp = tempfile.mkdtemp(prefix="callee_pane_")
     result = (None, "unread")
     try:
-        b = lvheap.Bundle(lvheap.extract(path, tmp), collections=True)
+        b = lvheap.Bundle(lvheap.extract(path), collections=True)  # lv-agent patch: in memory, nothing written
         libs = [l.text.strip() for l in b.main.findall("LIBN/Section/Library") if (l.text or "").strip()]
         b.typedef_resolver = TypedefLinks(b, path, libs)
         cons = b.main.find("CONP/Section/TypeDesc")
@@ -1123,8 +1136,6 @@ def callee_pane(path):
             result = (pane, None)
     except Exception as ex:
         result = (None, "%s: %s" % (type(ex).__name__, str(ex)[:300]))
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
     _CALLEE_PANES[key] = result
     return result
 
@@ -1526,16 +1537,7 @@ class Reader:
         self.vi_path = vi_path
         self.call_paths = {}
         _, self.term_names = aixml2vi.load_names()
-        self.prim_name = {}
-        import csv, html
-        with open(os.path.join(aixml2vi.TABLES, "primitive-names.tsv"), encoding="utf-8") as f:
-            for row in csv.reader((l for l in f if not l.startswith("#")), delimiter="\t"):
-                if row and row[0] != "primResID":
-                    self.prim_name[row[0]] = html.unescape(row[1])
-        extra = os.path.join(os.path.dirname(os.path.abspath(__file__)), "primitive-names-extra.tsv")
-        if os.path.exists(extra):
-            for row in aixml2vi._tsv(extra):
-                self.prim_name.setdefault(row[0], aixml2vi.unescape(html.unescape(row[1])))
+        self.prim_name = _prim_names()     # lv-agent patch: read once, not by each Reader. Nobody changes it.
         self.out = ET.Element("VI")
         self.term_owner = _Owners()    # heap term uid -> (aixml element, terminal name, is_sink)
         self.notes = []
@@ -1573,11 +1575,12 @@ class Reader:
 
     def tid_tree(self, el, snapshot=False):
         """The type of a heap object; `snapshot` as the file embeds it, which is what its saved
-        DATA is flattened against, else with linked typedefs as their .ctl files define them."""
+        DATA is flattened against, else with linked typedefs as their .ctl files define them.
+        lv-agent patch: the tree is shared with every other caller (Bundle.tree shared=True): read it, do not change it."""
         e = lvheap.typeid_elements(el)
         if not e:
             return None
-        return self.b.heap_type_tree(int(lvheap.TYPEID_RE.fullmatch(e[0].text.strip()).group(1)), snapshot)
+        return self.b.heap_type_tree(int(lvheap.TYPEID_RE.fullmatch(e[0].text.strip()).group(1)), snapshot, shared=True)
 
     def stored_value(self, tree, snap, hexstr, what):
         """A saved value, decoded against the type it was SAVED with. Where a linked typedef's
@@ -1744,38 +1747,24 @@ class Reader:
         return out
 
     @staticmethod
+    @functools.lru_cache(64)  # lv-agent patch: an edit reads the VI twice, before and after
     def _malleable_source(data):
         """The qualified name of the .vim a malleable instance was made from: the first
-        qualified name ending in .vim among the embedded VI's VI-level links (LIvi)."""
-        tmp = tempfile.mkdtemp(prefix="vins_")
-        try:
-            p = os.path.join(tmp, "i.vi")
-            with open(p, "wb") as fh:
-                fh.write(data)
-            try:
-                b = lvheap.Bundle(lvheap.extract(p, tmp))
-            except Exception:
-                return None
-            sec = b.main.find("LIvi/Section")
-            if sec is None:
-                return None
-            if sec.get("Format") != "bin":
-                for rec in sec.iter():
-                    q = [x for s in rec.findall("LinkSaveQualName/String") for x in _nested_text(s.text or "")]
-                    if q and q[-1].lower().endswith(".vim"):
-                        return ":".join(q)
-                return None
-            raw = lvheap.bundle_file(b.main_xml, sec.get("File"))
-            for s in range(2, len(raw) - 4):
-                n = int.from_bytes(raw[s - 2:s], "big")
-                if not 1 <= n <= 4:
-                    continue
-                cand, end = _pascal_names(raw, s, n)
-                if cand and cand[-1].lower().endswith(b".vim") and 0 <= raw.find(b"PTH0", end) - end <= 8:
-                    return ":".join(x.decode("mac_roman", "replace") for nm_ in cand for x in _expand_nested(nm_))
+        qualified name ending in .vim among the embedded VI's VI-level links (LIvi).
+        lv-agent patch: the LIvi block is taken from the embedded resource file as it is, the way pylabview gives a block
+        it does not parse, and searched for the name there. Decoding the whole instance, some 240 KB, was most of a
+        read; viread refuses instances (they link IVOV), so each one also went through pylabview's kept output."""
+        raw = _rsrc_section(data, b"LIvi")
+        if raw is None:
             return None
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+        for s in range(2, len(raw) - 4):
+            n = int.from_bytes(raw[s - 2:s], "big")
+            if not 1 <= n <= 4:
+                continue
+            cand, end = _pascal_names(raw, s, n)
+            if cand and cand[-1].lower().endswith(b".vim") and 0 <= raw.find(b"PTH0", end) - end <= 8:
+                return ":".join(x.decode("mac_roman", "replace") for nm_ in cand for x in _expand_nested(nm_))
+        return None
 
     @staticmethod
     def _tunnel_ranks(node, dco_class):
@@ -5182,6 +5171,42 @@ def write_coercion_dots(reader, root, path):
 
 
 def main(argv):
+    text, out = text_of(argv)
+    if out:
+        open(out, "w", encoding="utf-8").write(text + "\n")
+    else:
+        print(text)
+
+
+_PRIM_NAMES = None
+
+
+def _prim_names():
+    """lv-agent patch: primResID -> name, for every Reader. It is kept between processes, see aixml2vi.kept()."""
+    global _PRIM_NAMES
+    table = os.path.join(aixml2vi.TABLES, "primitive-names.tsv")
+    extra = os.path.join(os.path.dirname(os.path.abspath(__file__)), "primitive-names-extra.tsv")
+
+    def make():
+        import csv
+        names = {}
+        with open(table, encoding="utf-8") as f:
+            for row in csv.reader((l for l in f if not l.startswith("#")), delimiter="\t"):
+                if row and row[0] != "primResID":
+                    names[row[0]] = html.unescape(row[1])
+        if os.path.exists(extra):
+            for row in aixml2vi._tsv(extra):
+                names.setdefault(row[0], aixml2vi.unescape(html.unescape(row[1])))
+        return names
+    if _PRIM_NAMES is None:
+        _PRIM_NAMES = aixml2vi.kept("prim-ids", [table, extra, os.path.abspath(__file__)], make)
+    return _PRIM_NAMES
+
+
+def text_of(argv, bundle=None):
+    """lv-agent patch: (the AIXML of the VI that the command line names, the output file that it names or None). This is
+    main() without the writing. The VI's bundle stays in memory. `bundle` is that bundle, an lvheap.Taken, when the
+    caller has it: the file is not read then, its name only says where the VI's links start."""
     # --labview-root / --addon-locations (issue #99); the resolver of an earlier read in the same
     # worker may have been built for another LabVIEW
     global _RESOLVER, FULL_LINK_CHECK
@@ -5201,9 +5226,10 @@ def main(argv):
     argv = [a for a in argv if a != "--full-link-check"]
     LINK_STATS.update(read=set(), skippedByDate=set())
     src = argv[0]
-    tmp = None
     if src.lower().endswith(".xml"):
         main_xml = src
+    elif bundle is not None:
+        main_xml = bundle
     else:
         # a VI INSIDE an .llb container file, its path running through the .llb as LabVIEW writes
         # it: read from the member resolve.py extracted. vi_path below stays the virtual path, so
@@ -5216,14 +5242,9 @@ def main(argv):
                 split = resolve.llb_split(src)
                 sys.exit("No VI at '%s'%s" % (src, "" if split is None else
                          ": the .llb container '%s' holds no member '%s'" % split))
-        tmp = tempfile.mkdtemp(prefix="vi2aixml_")
-        main_xml = lvheap.extract(real, tmp)
-    try:
-        reader = Reader(main_xml, vi_path=None if src.lower().endswith(".xml") else os.path.abspath(src))
-        root = reader.read()
-    finally:
-        if tmp:
-            shutil.rmtree(tmp, ignore_errors=True)
+        main_xml = lvheap.extract(real)
+    reader = Reader(main_xml, vi_path=None if src.lower().endswith(".xml") else os.path.abspath(src))
+    root = reader.read()
     if not src.lower().endswith(".xml"):
         set_typedef_ctls(root, reader.b.main, os.path.abspath(src))
     if dots_json:
@@ -5360,10 +5381,7 @@ def main(argv):
         if el.get("uid"):
             text += '\n<?lvmcp clfn uid="%s" node="%s"?>' % (
                 el.get("uid"), html.escape(reader.clfn_payload(el, node, nexf), quote=True))
-    if len(argv) > 1:
-        open(argv[1], "w", encoding="utf-8").write(text + "\n")
-    else:
-        print(text)
+    return text, argv[1] if len(argv) > 1 else None
 
 
 if __name__ == "__main__":

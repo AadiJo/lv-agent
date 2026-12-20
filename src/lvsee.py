@@ -1,8 +1,10 @@
 """A picture of a piece of a block diagram, with a red box around what matters in it."""
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import lvdiagram
 import lvlayout
+from frame_images import ALL_FRAMES_DRAWN
 from lvfile import opened, working_copy
 from lvsession import Session
 
@@ -81,7 +83,9 @@ def _show(vi, uids):
             while at in up:
                 owner = up[at]
                 frames = owner.find("diagramList")
-                if at.get("class") == "diag" and frames is not None and owner.find("dIdx") is not None:
+                # one frame on show: a structure of more frames than one, but a flat sequence. A VI that shows the
+                # first has no dIdx at all
+                if at.get("class") == "diag" and frames is not None and len(frames) > 1 and owner.get("class") not in ALL_FRAMES_DRAWN:
                     turn[owner] = str([f.get("uid") for f in frames].index(at.get("uid")))
                 at = owner
             if any(front.get(o, k) != k for o, k in turn.items()):
@@ -95,9 +99,12 @@ def _show(vi, uids):
                 unprinted.append(uid)                         # a comment with an arrow handle and corners swapped
                 continue
             found[uid] = (r[0] + y, r[1] + x, r[2] + y, r[3] + x), target.find("diagramList") is not None
-        if any(o.findtext("dIdx") != k for o, k in front.items()):
+        if any((o.findtext("dIdx") or "0") != k for o, k in front.items()):
             for o, k in front.items():
-                o.find("dIdx").text = k
+                if (shown := o.find("dIdx")) is None:
+                    shown = ET.Element("dIdx")
+                    o.insert(list(o).index(o.find("diagramList")), shown)
+                shown.text = k
             f.save()
     wires = [int(w.get("uid")) for w in diagram.findall("root/signalList/SL__arrayElement")]
     return found, hidden, *_drawn(heap, diagram.find("root")), wires, unprinted

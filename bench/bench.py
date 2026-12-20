@@ -4,6 +4,8 @@ r"""Times every lv command and checks that a faster lv still gives the same resu
   python bench.py files   DIR OUT.json [options] no LabVIEW: read, layout, rebuild and write again every VI, hash each result
   python bench.py cli     DIR OUT.json [options] the commands an agent runs, one process each: time, output, VIs, pictures,
                                                  and what must not happen: edits that are refused, merges that clash
+  python bench.py edits   DIR OUT.json [options] one small code edit in every VI of DIR, a copy of a real project: how many
+                                                 lv refuses, rebuilds or edits in place, and which uids each keeps
   python bench.py compare OLD.json NEW.json      the differences in results, and a table of the times
 
 Options: --lv ROOT   the lv-agent folder to measure (default: the one this file is in)
@@ -11,8 +13,8 @@ Options: --lv ROOT   the lv-agent folder to measure (default: the one this file 
          --no-labview   cli: only the commands that work on files
          --first        cli: delete what lv keeps of VIs it has read (bundles, install.json) before each command
 
-Run it with vendor\labview-mcp\tools\pylabview\runtime\python.exe. DIR must be a scratch folder: `cli` writes VIs there and
-opens them in LabVIEW. `cli` gives warm times while a LabVIEW is open, also the one that lv keeps: `lv quit` before a command gives its cold time.
+Run it with vendor\labview-mcp\tools\pylabview\runtime\python.exe. DIR must be a scratch folder: `cli` and `edits` write VIs there
+and open them in LabVIEW. `cli` gives warm times while a LabVIEW is open, also the one that lv keeps: `lv quit` before a command gives its cold time.
 """
 import ctypes
 import hashlib
@@ -242,6 +244,14 @@ def _placement(work, lv_root):
     yield "write comment reworded", ["write", x, v, "--replace"], [v]
     x, v = _edit(lv_root, work, "comment removed", (r"\s*<FreeLabel [^>]*>", ""), of="comment near.vi")
     yield "write comment removed", ["write", x, v, "--replace"], [v]
+    x, v = _edit(lv_root, work, "node removed", (r'\s*<Node _name="Increment"[^>]*/>', ""), of="near.vi")
+    yield "write node removed", ["write", x, v, "--replace"], [v]
+    x, v = _edit(lv_root, work, "rewired", (r'inputs="(\w):(\d+),(\w):(\d+)"', r'inputs="\1:\4,\3:\2"'))
+    yield "write rewired", ["write", x, v, "--replace"], [v]
+    x, v = _edit(lv_root, work, "described", (r'description="Scales a list\."', 'description="Scales a list by two."'))
+    yield "write description", ["write", x, v, "--replace"], [v]
+    x, v = _edit(lv_root, work, "labeled", (r'<Constant type="double" uid="3"', '<Constant _name="factor" type="double" uid="3"'), after(""))
+    yield "write constant gets a label", ["write", x, v, "--replace"], [v]
     x, v = _edit(lv_root, work, "relayout", after(""))
     yield "write --relayout", ["write", x, v, "--replace", "--relayout"], [v]
     x, v = _edit(lv_root, work, "unchanged")
@@ -319,8 +329,11 @@ def _merges(work, lv_root):
 
 
 def _tool(lv_root, *args, env=None):
+    """(seconds, exit code, output) of one lv command, run as an agent runs it: through lv.exe where the lv measured has one."""
+    exe = lv_root / "lv.exe"
+    cmd = [str(exe)] if exe.exists() else [str(_python(lv_root)), str(lv_root / "src" / "lv.py")]
     t = time.perf_counter()
-    r = subprocess.run([str(_python(lv_root)), str(lv_root / "src" / "lv.py"), *map(str, args)], capture_output=True, env=env)
+    r = subprocess.run([*cmd, *map(str, args)], capture_output=True, env=env)
     return time.perf_counter() - t, r.returncode, (r.stdout + r.stderr).decode("utf8", "replace")
 
 
@@ -379,6 +392,7 @@ def cli(root, out, lv_root, runs, labview, first):
                 kept = Path(os.environ["LOCALAPPDATA"], "lv-agent")
                 shutil.rmtree(kept / "bundles", ignore_errors=True)
                 (kept / "install.json").unlink(missing_ok=True)
+            time.sleep(1)       # an agent takes longer between two commands: the Python that waits for the next is ready
             took, code, said = _tool(lv_root, *args, env=env)
             times.setdefault(name, []).append(took)
             got = {"exit": code, "said": re.sub(r"\d+\.\d+ s\b", "N s", said.replace(str(root), "ROOT")), **{f.name: _result(f, lv_root, labview) for f in made},
@@ -389,6 +403,40 @@ def cli(root, out, lv_root, runs, labview, first):
                 res[name].setdefault("varies", []).append(got)
             print(f"{took:7.2f} s  {name}{'' if code == 0 else f'  exit {code}: {said.strip()[-300:]}'}", flush=True)
     out.write_text(json.dumps({"kind": "cli", "labview": labview, "results": res, "times": times}, indent=1), encoding="utf8")
+
+
+# ---- edits ----------------------------------------------------------------------------------------------------------
+
+ADDED = ' <Constant type="int32" uid="n1" value="7"/>\n <Node _name="Increment" uid="n2" inputs="x:n1" outputs="x+1"/>\n</VI>'
+
+
+def edits(root, out, lv_root):
+    """Adds a constant and a node that it feeds to every VI under root and writes it back. The result says of each VI
+    whether lv took the edit and how, how long that was, and which of the uids it had are gone: other VIs' wires, probes
+    and `lv diff` go by them."""
+    res = {}
+    uids = lambda text: set(re.findall(r' uid="(\d+)"', text))
+    for vi in sorted(root.rglob("*.vi")):
+        name, x = str(vi.relative_to(root)), vi.with_suffix(".bench.xml")
+        _, code, was = _tool(lv_root, "read", vi)
+        if code or "</VI>" not in was:
+            res[name] = {"how": "not read", "said": was.strip()[-300:]}
+        else:
+            # as it came: a second \r in a line end would be a second line in a name that has two
+            x.write_text(was[:was.rindex("</VI>")] + ADDED, encoding="utf8", newline="")
+            took, code, said = _tool(lv_root, "write", x, vi, "--replace")
+            now = _tool(lv_root, "read", vi)[2]
+            how = "refused" if code else "in place" if "in place" in said else "rebuilt"
+            res[name] = {"how": how, "s": round(took, 2), "said": said.strip()[-300:], "uids": len(uids(was)),
+                         "uids gone": sorted(uids(was) - uids(now), key=int), "added": now.count('_name="Increment"') - was.count('_name="Increment"')}
+            x.unlink()
+        print(f"{res[name].get('s', 0):6.2f} s  {res[name]['how']:9} {name}", flush=True)
+    out.write_text(json.dumps({"kind": "edits", "results": res}, indent=1), encoding="utf8")
+    for how in ("in place", "rebuilt", "refused", "not read"):
+        some = [r for r in res.values() if r["how"] == how]
+        took = sorted(r["s"] for r in some if "s" in r)
+        print(f"{len(some):4} {how}" + (f", median {statistics.median(took):.2f} s, slowest {took[-1]:.2f} s, "
+                                        f"{sum(bool(r['uids gone']) for r in some)} with uids gone" if took and how != "refused" else ""))
 
 
 # ---- compare ---------------------------------------------------------------------------------------------------------
@@ -438,6 +486,8 @@ def main(argv):
             return worker(Path(root), Path(out), lv_root, int(opt["--step"]), int(k), int(n))
         case ["cli", root, out]:
             return cli(Path(root).resolve(), Path(out), lv_root, int(opt["--runs"]), not opt["--no-labview"], opt["--first"])
+        case ["edits", root, out]:
+            return edits(Path(root).resolve(), Path(out), lv_root)
         case ["compare", old, new]:
             return compare(old, new)
     print(__doc__)

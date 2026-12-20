@@ -2933,8 +2933,49 @@ def _tsv(path):
 TERM_ALIASES = {("8208", "1"): ("value",)}
 
 
+def kept(name, sources, make):
+    """lv-agent patch: what make() returns, kept in a file beside the kept bundles until one of the files or folders of
+    `sources`, or this file, changes. A folder changes when a file in it comes, goes or is renamed. For tables that took
+    milliseconds to read in each process. What make() returns must be something marshal can write."""
+    import marshal
+    state = []
+    for path in [*sources, os.path.abspath(__file__)]:
+        try:
+            s = os.stat(path)
+            state.append((path, s.st_size, s.st_mtime_ns))
+        except OSError:
+            state.append((path, -1, -1))
+    file = os.path.join(os.path.dirname(lvheap._kept_folder()), name)
+    try:
+        with open(file, "rb") as f:
+            was, made = marshal.loads(f.read())
+        if was == state:
+            return made
+    except (OSError, ValueError, EOFError, TypeError):
+        pass    # there is none, or it is broken
+    made = make()
+    try:
+        os.makedirs(os.path.dirname(file), exist_ok=True)
+        part = "%s.%d" % (file, os.getpid())
+        with open(part, "wb") as f:
+            f.write(marshal.dumps((state, made)))
+        os.replace(part, file)
+    except OSError:
+        pass
+    return made
+
+
 @functools.lru_cache(None)         # lv-agent patch: the tables are the same for every VI, and nobody changes them
 def load_names():
+    """lv-agent patch: what _load_names() makes, see kept(). The parts folder counts, a part decides which names of
+    LabVIEW's own table are in. Reading the tables took 11 ms of each process that reads a VI."""
+    sources = [os.path.join(TABLES, "primitive-names.tsv"), os.path.join(TABLES, "terminal-names.tsv"), os.path.join(HERE, "parts")]
+    sources += [os.path.join(HERE, name + ".tsv") for name in ("primitive-names-extra", "primitive-names-labview",
+                "terminal-names-learned", "terminal-names-extra", "terminal-names-labview")]
+    return kept("names", sources, _load_names)
+
+
+def _load_names():
     """primitive-names.tsv / terminal-names.tsv (experiments/pylabview), plus local supplements:
     names primitive-names.tsv lacks (Greater?, Greater Or Equal? ... primitive-names-extra.tsv),
     terminal names learned from NI's exports and re-harvested on 2026-10-10."""
@@ -3002,6 +3043,9 @@ def load_pane_geometry():
 def _part_names(d):
     """lv-agent patch: the folder holds 4700 parts, and a compose asks for them by prefix many times."""
     return sorted(f for f in os.listdir(d) if f.endswith(".xml"))
+
+
+_TEMPLATES = {}  # lv-agent patch: parts folder -> node name -> its templates, see Composer._templates
 
 
 @functools.lru_cache(None)
@@ -7695,15 +7739,21 @@ class Composer:
     PAIRED_GROWABLE = {"Build Map"}
 
     def _templates(self, name):
+        """(key, inputs, outputs) of each node template for the node `name`. lv-agent patch: kept for the process per
+        parts folder, as _part_names and _part_bytes keep the folder, not per composer: parsing the 78 templates was
+        9 ms of each rebuild. Tuples, as every composer shares them."""
         if not hasattr(self, "_tcache"):
-            self._tcache = {}
-            for k in self._keys("tnode/"):
-                p = os.path.join(self.parts.d, k.replace("/", "__").replace(".", "_") + ".xml")
-                root = ET.parse(p).getroot()
-                self._tcache.setdefault(root.get("node"), []).append(
-                    (k, root.get("ins").split("|") if root.get("ins") else [],
-                     root.get("outs").split("|") if root.get("outs") else []))
-        return self._tcache.get(name, [])
+            got = _TEMPLATES.get(self.parts.d)
+            if got is None:
+                got = {}
+                for k in self._keys("tnode/"):
+                    root = ET.fromstring(_part_bytes(os.path.join(self.parts.d, k.replace("/", "__").replace(".", "_") + ".xml")))
+                    got.setdefault(root.get("node"), []).append(
+                        (k, tuple(root.get("ins").split("|")) if root.get("ins") else (),
+                         tuple(root.get("outs").split("|")) if root.get("outs") else ()))
+                _TEMPLATES[self.parts.d] = got = {n: tuple(ts) for n, ts in got.items()}
+            self._tcache = got
+        return self._tcache.get(name, ())
 
     @staticmethod
     def _restack_growable(node, tl, before, after):
@@ -16410,7 +16460,7 @@ class Composer:
         os.makedirs(out_dir, exist_ok=True)
         for name, data in self.files.items():
             with open(os.path.join(out_dir, name), "wb") as f:
-                f.write(data)
+                f.write(data.png() if hasattr(data, "png") else data)  # lv-agent patch: an icon of the native reader
         for suffix, root in (("_FPHb", self.fp), ("_BDHb", self.bd), ("", self.main)):
             path = os.path.join(out_dir, base + suffix + ".xml")
             ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)

@@ -13,6 +13,15 @@ Give your agent this line:
 
 Requires Windows on x64 and 64-bit LabVIEW 2026 Q3 or newer.
 
+On Windows `lv` gives each command to a Python that already has lv loaded, and starts the next one for the command after.
+A waiting one quits after 10 minutes. `LV_COLD=1` runs a command without it.
+
+`lv mcp` is the same command as an MCP server on stdin and stdout, with one tool, `lv`. A call starts no process, which
+saves some 20 ms a command. [SETUP.md](SETUP.md#the-mcp-server) says how to add it to an agent.
+
+What needs no LabVIEW also runs on Linux, and should on macOS, which is not tested: `lv read`, `find`, `grep`, `diff`, and
+`write --no-check`. There `./lv` uses the system's `python3`, 3.12 or newer with Pillow.
+
 ## License
 
 [MIT](LICENSE) for the code of this project. The bundled software has its own licenses, see
