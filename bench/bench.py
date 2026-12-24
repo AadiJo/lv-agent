@@ -52,7 +52,7 @@ def corpus(root):
             to.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(f, to)
     (project / "bench.lvproj").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<Project Type="Project" LVVersion="26008000">\n'
-                                          '\t<Item Name="My Computer" Type="My Computer"/>\n</Project>\n', encoding="utf8")
+                                          '\t<Item Name="My Computer" Type="My Computer">\n\t\t<Item Name="Dependencies" Type="Dependencies"/>\n\t\t<Item Name="Build Specifications" Type="Build"/>\n\t</Item>\n</Project>\n', encoding="utf8")
     print(len(list(project.rglob("*.vi"))), "VIs in", project)
 
 
