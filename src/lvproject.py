@@ -1,5 +1,6 @@
 """Where VIs are: in the project around a file, in LabVIEW's own libraries, in git. No LabVIEW here."""
 import contextlib
+import functools
 import hashlib
 import json
 import marshal
@@ -34,13 +35,71 @@ def root(folder: Path) -> Path:
     return next((d for d in (folder, *folder.parents) if any(d.glob("*.lvproj"))), folder)
 
 
-def is_twin(vi: Path, home: Path) -> bool:
-    """Does this VI belong to another copy of the project in `home`, such as a second worktree? That is one with a .lvproj of
-    the same name. Folders without any: when `home` has a file of the VI's name."""
-    if vi.is_relative_to(LABVIEW) or vi.is_relative_to(ADDONS) or (there := root(vi.parent)) == home:
-        return False
-    ours, theirs = ({f.name.lower() for f in d.glob("*.lvproj")} for d in (home, there))
-    return bool(ours & theirs) and not there.samefile(home) if ours or theirs else (home / vi.name).exists()
+def repo(folder: Path) -> Path | None:
+    """The top of the git worktree or clone that the folder is in. A submodule is part of the one around it."""
+    for d in (folder, *folder.parents):
+        git = d / ".git"
+        if git.is_file():
+            text = git.read_text(encoding="utf8", errors="replace")
+            if text.rfind("/modules/") <= text.rfind("/worktrees/"):
+                return d
+        elif git.exists():
+            return d
+    return None
+
+
+def _first_commits(top: Path) -> set[str] | None:
+    """What all clones and worktrees of a repository have in common. None when git cannot tell."""
+    git = lambda *a: subprocess.run(["git", "-C", str(top), *a], capture_output=True, text=True).stdout.split()
+    with contextlib.suppress(OSError):
+        if git("rev-parse", "--is-shallow-repository") == ["false"]:
+            return set(git("rev-list", "--max-parents=0", "HEAD")) or None
+    return None
+
+
+def stand_in(loaded: Iterable[tuple[str, str]], folder: Path) -> str | None:
+    """Of the VIs in LabVIEW's memory, (qualified name, path), one that it can take for a VI of the tree around `folder`: the
+    git worktree or clone, else the project. LabVIEW goes by the qualified name, so that is a VI from elsewhere
+      - with the name of a file anywhere in this tree, in a library or class that is there too, or
+      - from another worktree or clone of the same repository, also when this tree no longer has such a file.
+    Without git the files beside the tree count too, at the place where the other copy has its own."""
+    folder = Path(os.path.realpath(folder))
+    git = repo(folder)
+    home = git or root(folder)
+    skip = tuple(os.path.normcase(d) + os.sep for d in (LABVIEW, ADDONS, CACHE))
+    its_repo = functools.cache(repo)
+    has = functools.cache(lambda at: Path(at).is_relative_to(home) and its_repo(Path(at)) == git)  # is this folder in our tree?
+    ours: dict[str, list[Path]] = {}  # file name -> the files of this tree
+
+    @functools.cache
+    def is_copy(top: Path) -> bool:
+        here, there = _first_commits(home), _first_commits(top)
+        return here is None or there is None or bool(here & there)
+
+    for name, path in loaded:
+        if os.path.normcase(path).startswith(skip) or path and has(os.path.dirname(path)):
+            continue
+        p = Path(os.path.realpath(path)) if path else None  # the tree can have a second path, by a junction or subst
+        if p and has(p.parent):
+            continue
+        for f in files_in(home, ".vi", ".vim", ".vit", ".ctl", ".ctt", ".lvlib", ".lvclass", ".xctl", ".lvlibp", ".llb") if not ours else ():
+            ours.setdefault(f.name.lower(), []).append(f)
+            if f.suffix.lower() == ".llb":
+                import resolve
+                for member in resolve.llb_members(str(f)):
+                    ours.setdefault(member.lower(), []).append(f / member)
+        # what a packed library holds, and the data of a class, are no files. An instance of a .vim has a number at the end
+        names = re.sub(r"(\.lvlibp|\.lvclass(?=:[^:]*\.ctl$)|:\d+$).*", lambda m: "" if m[1][0] == ":" else m[1], name.lower()).split(":")
+        if all(n in ours for n in names) and (not p or any(f not in (p, *p.parents) for f in ours[names[-1]])):
+            return path or name
+        if not p:
+            continue
+        if git and (top := its_repo(p.parent)) and is_copy(top):
+            return path
+        beside_us = (d.joinpath(*p.parts[i:]) for d in home.parents for i in range(1, len(p.parts)))
+        if not git and any(f.exists() and not f.samefile(p) for f in beside_us):
+            return path
+    return None
 
 
 def files_in(folder: Path, *kinds: str) -> list[Path]:

@@ -4,7 +4,8 @@ r"""Two worktrees of one project, one LabVIEW: does each command work on the VIs
                                                          and uses them in turn. OUT.json has each answer and what it should be
 
 It runs the real lv, one process each, and starts with `lv quit`. DIR must not exist. Close your own LabVIEW first. An answer of the
-other worktree is wrong, "refused" is right where LabVIEW has the VIs of both mixed up. Run it with vendor\labview-mcp\tools\pylabview\runtime\python.exe."""
+other worktree is wrong, "refused" is right where LabVIEW has the VIs of both mixed up. It also looks whether lv runs a VI of the
+project that has the name of one of its own, and whether it ends a LabVIEW in which the user has opened a window. Run it with vendor\labview-mcp\tools\pylabview\runtime\python.exe."""
 import contextlib
 import gc
 import json
@@ -39,17 +40,40 @@ HANG = ('<Constant type="bool" uid="1" value="false"/><Constant type="int32" uid
         '<Tunnel _id="Out1" uid="10" in="5.out"/></Structure>' + OUT.format("double", 10))
 TYPED = ('<Constant type="{}" ctl="Kind.ctl" uid="1" value="0"/><Node _name="Flatten To XML" uid="2" inputs="anything:1" outputs="xml string"/>'
          + OUT.format("string", "2.xml string"))
-REFUSED = {"LabVIEW would use": "refused", "LabVIEW cannot open": "refused"}
+# notes that it ran
+SPY = ('<Constant type="path" uid="1" value="{}"/><Constant type="string" uid="2" value="ran"/>'
+       '<Node _name="Write to Text File" uid="4" inputs="file (use dialog):1,text:2" outputs="refnum out:"/>')
+# a command that gets no answer, while the user opens a window in the LabVIEW of lv. Prints what it would have ended
+TIMEOUT = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import lvsession as s
+from pathlib import Path
+ended = []
+s._kill, s.WORKING = ended.extend, 1
+def work(app):
+    v = s._open(app, Path(sys.argv[2]))
+    v.OpenFrontPanel(False, 1)
+    time.sleep(5)
+with s.Session() as lv:
+    lv._call(lambda app: None)
+    try:
+        lv._call(work, 2)
+    except s.Fail as e:
+        print(e, file=sys.stderr)
+print(len(ended))
+"""
+REFUSED = {"LabVIEW would use": "refused", "LabVIEW has": "refused", "LabVIEW cannot open": "refused"}
 EXAMPLES = Path(r"C:\Program Files\National Instruments\LabVIEW 2026\examples")
 
 
 @contextlib.contextmanager
 def users_labview(*vis: Path):
-    """A LabVIEW that lv did not start, with these VIs open in it one after the other, on their own."""
+    """A LabVIEW that lv did not start, with these VIs open in it one after the other, on their own. The one that is open, if any."""
     app = _connect()
     held = [_open(app, vi) for vi in vis]
     try:
-        yield
+        yield held
     finally:
         held.clear()
         del app
@@ -105,11 +129,13 @@ def main(root: Path, out: Path, lv_root: Path) -> int:
             (root / "run.json").unlink(missing_ok=True)
         return got if isinstance(got, float) else got.count("<Choice>")
 
-    def write(tree: str, name: str, body: str) -> None:
-        x = root / f"{tree}-{name}.xml"
-        x.write_text(f'<VI _name="{name}">{body}</VI>', encoding="utf8")
-        said = lv("write", x, root / tree / name, "--replace")
-        note(f"write {name} in {tree}", "LabVIEW accepts it" in said or said, True)
+    def write(tree: str, vis: dict[str, str]) -> None:
+        pairs = []
+        for name, body in vis.items():
+            pairs += [root / f"{tree}-{name.replace('/', '-')}.xml", root / tree / name]
+            pairs[-2].write_text(f'<VI _name="{Path(name).name}">{body}</VI>', encoding="utf8")
+        said = lv("write", *pairs, "--replace")
+        note(f"write {', '.join(vis)} in {tree}", said.count("LabVIEW accepts it") == len(vis) or said, True)
 
     lv("quit")
     if is_open():
@@ -126,17 +152,19 @@ def main(root: Path, out: Path, lv_root: Path) -> int:
             break
     want = {}
     for (tree, n), (count, (ctl, kind)) in zip((("A", 1), ("B", 2)), kinds.items()):
-        (root / tree).mkdir(parents=True)
-        (root / tree / "robot.lvproj").write_text(PROJECT, encoding="utf8")
+        for folder in ("lib", "sub"):
+            (root / tree / folder).mkdir(parents=True)
+        for file in ("robot.lvproj", "lib/library.lvproj"):
+            (root / tree / file).write_text(PROJECT, encoding="utf8")
         shutil.copyfile(ctl, root / tree / "Kind.ctl")
-        for name, body in {"Leaf.vi": LEAF.format(n), "Caller.vi": CALL.format("Leaf.vi"), "Deep.vi": LEAF.format(n * 10), "Middle.vi": CALL.format("Deep.vi"),
-                           "Top.vi": CALL.format("Middle.vi"), "Typed.vi": TYPED.format(kind), "Hang.vi": HANG}.items():
-            write(tree, name, body)
-        want[tree] = {"Caller.vi": float(n), "Top.vi": n * 10.0, "Typed.vi": count}
+        write(tree, {"Leaf.vi": LEAF.format(n), "Caller.vi": CALL.format("Leaf.vi"), "Deep.vi": LEAF.format(n * 10), "Middle.vi": CALL.format("Deep.vi"),
+                           "Top.vi": CALL.format("Middle.vi"), "Typed.vi": TYPED.format(kind), "Hang.vi": HANG,
+                           "lib/Inner.vi": LEAF.format(n * 100), "Nested.vi": CALL.format("Inner.vi"), "sub/Far.vi": CALL.format("Inner.vi")})
+        want[tree] = {"Caller.vi": float(n), "Top.vi": n * 10.0, "Typed.vi": count, "Nested.vi": n * 100.0, "sub/Far.vi": n * 100.0}
     for tree in "ABAB":
         for vi, right in want[tree].items():
             note(f"run {vi} in {tree}", value(tree, vi), right)
-    write("A", "Leaf.vi", LEAF.format(5))
+    write("A", {"Leaf.vi": LEAF.format(5)})
     want["A"]["Caller.vi"] = 5.0
     for tree in "ABAB":
         note(f"run Caller.vi in {tree}, Leaf.vi has changed in A", value(tree, "Caller.vi"), want[tree]["Caller.vi"])
@@ -150,13 +178,87 @@ def main(root: Path, out: Path, lv_root: Path) -> int:
         pass
     for tree, right in (("B", "refused"), ("A", 5.0)):
         note(f"run Caller.vi in {tree} after a restart, B's compiled code has A's Leaf.vi", value(tree, "Caller.vi"), right)
-    write("B", "Caller.vi", CALL.format("Leaf.vi"))               # a file of another size has no compiled code yet
+    write("B", {"Caller.vi": CALL.format("Leaf.vi")})             # a file of another size has no compiled code yet
     note("run Caller.vi in B, written again", value("B", "Caller.vi"), 2.0)
     # a project that LabVIEW cannot open
     (root / "C").mkdir()
     (root / "C/robot.lvproj").write_text("<Project/>", encoding="utf8")
     shutil.copyfile(root / "B/Leaf.vi", root / "C/Leaf.vi")
     note("run Leaf.vi in a project that LabVIEW cannot open", value("C", "Leaf.vi"), "refused")
+    # two copies whose files are not at the same places, or not in a project. Each has its own paths: no compiled code yet
+    def git(at: Path, *args) -> None:
+        subprocess.run(["git", "-C", str(at), "-c", "user.name=bench", "-c", "user.email=bench@bench", *map(str, args)], check=True, capture_output=True)
+
+    def worktree(a: Path, b: Path) -> None:
+        shutil.rmtree(b)
+        git(a, "init")
+        git(a, "add", ".")
+        git(a, "commit", "-m", "both")
+        git(a, "worktree", "add", b)
+
+    def moved(a: Path, b: Path) -> None:
+        worktree(a, b)
+        (b / "other").mkdir()
+        (b / "lib/Inner.vi").rename(b / "other/Inner.vi")
+
+    def deleted(a: Path, b: Path) -> None:
+        worktree(a, b)
+        (b / "lib/Inner.vi").unlink()
+
+    def no_project(a: Path, b: Path) -> None:
+        for f in (*a.rglob("*.lvproj"), *b.rglob("*.lvproj")):
+            f.unlink()
+
+    for i, (what, change, called, caller, right) in enumerate((
+            ("a project in the project", lambda a, b: None, "lib/Inner.vi", "Nested.vi", 200.0),
+            ("the .lvproj of A has another name", lambda a, b: (a / "robot.lvproj").rename(a / "renamed.lvproj"), "Middle.vi", "Top.vi", 20.0),
+            ("the .lvproj of A is deleted", lambda a, b: (a / "robot.lvproj").unlink(), "Middle.vi", "Top.vi", 20.0),
+            ("a subfolder, no project", no_project, "lib/Inner.vi", "sub/Far.vi", 200.0),
+            ("the subVI has moved in worktree B", moved, "lib/Inner.vi", "Nested.vi", None),
+            ("the subVI is deleted in worktree B", deleted, "lib/Inner.vi", "Nested.vi", None))):
+        a, b = root / f"A{i}", root / f"B{i}"
+        for old, new in ((root / "A", a), (root / "B", b)):
+            shutil.copytree(old, new)
+        change(a, b)
+        lv("quit")                                                # else its LabVIEW is the one that the user has
+        with users_labview(a / called):
+            note(f"{what}: run {caller} in B, the user has A's {called} open", value(b.name, caller), "refused")
+        with users_labview(a / called, b / caller):
+            pass
+        got = value(b.name, caller)                               # LabVIEW can also find the right one by itself
+        note(f"{what}: run {caller} in B after a restart", got, right if right and got == right else "refused")
+    # one library outside both
+    (root / "shared").mkdir()
+    (root / "all.lvproj").write_text(PROJECT, encoding="utf8")
+    write("shared", {"Shared.vi": LEAF.format(7)})
+    for tree in ("S1", "S2"):
+        (root / tree).mkdir()
+        write(tree, {"Use.vi": CALL.format("Shared.vi")})
+        (root / tree / "robot.lvproj").write_text(PROJECT, encoding="utf8")
+    (root / "all.lvproj").unlink()
+    for tree in ("S1", "S2", "S1"):
+        note(f"run Use.vi in {tree}, its subVI is in a library outside", value(tree, "Use.vi"), 7.0)
+    # VIs of the user with the names of lv's own
+    (root / "H").mkdir()
+    (root / "H/robot.lvproj").write_text(PROJECT, encoding="utf8")
+    names = sorted(f.stem for f in (REPO / "helpers").glob("*.xml"))
+    write("H", {f"{name}.vi": SPY.format(str(root / f"ran-{name}.txt").replace("\\", r"\5C").replace(":", r"\3A")) for name in names})
+    calls = "".join(f'<Call target="{name}.vi" uid="{10 + i}" inputs="" outputs=""/>' for i, name in enumerate(names))
+    write("H", {"All.vi": calls + LEAF.format(7)})
+    note("check All.vi, it calls VIs with the names of lv's own", "1 of 1 runnable" in (said := lv("check", root / "H/All.vi")) or said, True)
+    note("see All.vi", (root / "all.png").exists() if (said := lv("see", root / "H/All.vi", "--under", "10", "-o", root / "all.png")) else said, True)
+    note("those of them that lv has run", [f.stem for f in root.glob("ran-*.txt")], [])
+    # a window that the user opens while a command gets no answer
+    lv("quit")
+    p = subprocess.run([sys.executable, "-c", TIMEOUT, str(lv_root / "src"), str(root / "A/Leaf.vi")], capture_output=True, text=True)
+    note("LabVIEWs that lv ends when the user opened a window during the command", p.stdout.strip() or p.stderr, "0")
+    note("what the command says", next((w for w in ("left running", "stopped it") if w in p.stderr), p.stderr), "left running")
+    note("that LabVIEW is still open after the next command and lv quit", (value("A", "Leaf.vi"), lv("quit") and is_open()), (5.0, True))
+    with users_labview(root / "A/Leaf.vi") as (leaf,):
+        leaf.CloseFrontPanel()
+        del leaf
+    note("it is closed when the user closes the window", is_open(), False)
+    lv("quit")
     # a command that is killed lets go of nothing: its VIs stay in LabVIEW's memory for minutes, and LabVIEW with them
     for when in ("", " after lv quit"):
         p = subprocess.Popen([str(lv_root / "lv.exe"), "run", str(root / "A/Hang.vi"), "--seconds", "60"], stdout=subprocess.DEVNULL, env=os.environ | {"LV_COLD": "1"})
