@@ -27,7 +27,7 @@ import lvfile
 import lvlayout
 import lvproject
 import lvtext
-from lvfile import CACHE, ROOT, SRC, Fail, working_copy
+from lvfile import CACHE, ROOT, SRC, Fail, NoAnswer, working_copy
 from lvtext import Compact
 
 
@@ -308,6 +308,7 @@ class Session:
         self.users = self.before if _windows(kept) else self.before - kept  # one with a window is the user's by now
         self.places: dict[Path, Any] = {}  # folder -> its project's application, None for the main one. See _call_in()
         self.projects = []  # those that this session opened
+        self.stuck: NoAnswer | None = None  # LabVIEW waits for the user: it is asked nothing more
         self.jobs = queue.Queue()
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
@@ -346,17 +347,20 @@ class Session:
         return (self.before or _labview_pids()) - self.users
 
     def _call(self, fn, timeout: float = 90):
+        if self.stuck:
+            raise self.stuck
         box, done = [], threading.Event()
         self.jobs.put((fn, box, done))
         if not done.wait(timeout) and (_windows(self._ours() or self.users) or not done.wait(WORKING)):
-            shows = [t for t in _windows(self._ours() or self.users) if t]
+            shows = _windows(self._ours() or self.users)  # the one in front is the first
             if _end(self._ours()):
-                left = ", stopped it. "
-            else:  # the user's own, from the start or by a window opened since
-                self.users = self.before or _labview_pids()
-                left = f". It is the user's own, left running{', with the window ' + repr(shows[0]) if shows else ''}. "
-            raise Fail("LabVIEW gave no answer" + left
-                       + "It is usually behind a dialog: open LabVIEW by hand once and look (license wizard, missing VI search).")
+                raise Fail("LabVIEW gave no answer, stopped it. It is usually behind a dialog: open LabVIEW by hand once and look "
+                           "(license wizard, missing VI search).")
+            self.users = self.before or _labview_pids()  # the user's own, from the start or by a window opened since
+            window = "" if not shows else f", with the window {shows[0]!r} in front" if shows[0] else ", with a window without a title in front"
+            self.stuck = NoAnswer(f"LabVIEW gave no answer in {timeout:.0f} s, so the command stops here. It is the user's own, left running{window}. "
+                                  "The user has to answer or close what is open there. Then run the command again.")
+            raise self.stuck
         if isinstance(box[0], Exception):
             raise box[0]
         return box[0]

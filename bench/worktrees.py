@@ -6,10 +6,12 @@ r"""Two worktrees of one project, one LabVIEW: does each command work on the VIs
 It runs the real lv, one process each, and starts with `lv quit`. DIR must not exist. Close your own LabVIEW first. An answer of the
 other worktree is wrong, "refused" is right where LabVIEW has the VIs of both mixed up. It also looks whether lv runs a VI of the
 project that has the name of one of its own, and whether it ends a LabVIEW in which the user has opened a window. Run it with vendor\labview-mcp\tools\pylabview\runtime\python.exe."""
+import _winapi
 import contextlib
 import gc
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +21,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "src"))
 from lvfile import read_type  # noqa: E402
+from lvproject import ADDONS, text  # noqa: E402
 from lvsession import _connect, _disconnect, _open, is_open  # noqa: E402
 
 PROJECT = """<?xml version='1.0' encoding='UTF-8'?>
@@ -59,9 +62,18 @@ with s.Session() as lv:
     lv._call(lambda app: None)
     try:
         lv._call(work, 2)
-    except s.Fail as e:
+    except Exception as e:
         print(e, file=sys.stderr)
 print(len(ended))
+"""
+# a check of three VIs while the user's LabVIEW does not answer. Prints what the command says
+BATCH = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import lv, lvsession as s
+s.Session._call.__defaults__ = s.Session._call_in.__defaults__ = 2,
+s._open = lambda *_: time.sleep(5)
+lv.main(["check", *sys.argv[2:]])
 """
 REFUSED = {"LabVIEW would use": "refused", "LabVIEW has": "refused", "LabVIEW cannot open": "refused"}
 EXAMPLES = Path(r"C:\Program Files\National Instruments\LabVIEW 2026\examples")
@@ -238,6 +250,37 @@ def main(root: Path, out: Path, lv_root: Path) -> int:
     (root / "all.lvproj").unlink()
     for tree in ("S1", "S2", "S1"):
         note(f"run Use.vi in {tree}, its subVI is in a library outside", value(tree, "Use.vi"), 7.0)
+    # a worktree that can be reached by a second path, and one that has the other in it
+    for link, to in ((root / "Again", root / "B"), (root / "B/link", root / "A")):
+        _winapi.CreateJunction(str(to), str(link))
+    lv("quit")
+    with users_labview(root / "Again/lib/Inner.vi"):
+        note("run Nested.vi in B, the user has its Inner.vi open by a junction to B", value("B", "Nested.vi"), 200.0)
+    with users_labview(root / "B/link/lib/Inner.vi"):
+        note("run Nested.vi in B, the user has A's Inner.vi open by a junction in B", value("B", "Nested.vi"), "refused")
+    for link in ("Again", "B/link"):
+        os.rmdir(root / link)
+    # a changed copy of an installed template, and a file with the name of a VI of an add-on that is called
+    ratio, turn = (next(ADDONS.glob(f"wpilib/*/{at}"), None) for at in ("ProjectTemplates/**/Gear Ratio (Steer).vi", "vi.lib/**/WPI_RobotDriveRotateVector.vi"))
+    if ratio and turn:
+        (root / "T/other").mkdir(parents=True)
+        (root / "T/robot.lvproj").write_text(PROJECT, encoding="utf8")
+        shutil.copyfile(ratio, root / "T" / ratio.name)           # the copy keeps its connector, so a mix-up gives a wrong value
+        write("T", {ratio.name: re.sub("</?VI.*?>", "", text(ratio)).replace('value="360"', 'value="180"')})
+        write("T", {"Ratio.vi": '<Constant type="double" uid="1" value="2"/><Call target="Gear Ratio (Steer).vi" uid="2" inputs="Gear Ratio:1" outputs="Position Factor"/>'
+                                + OUT.format("double", "2.Position Factor"),
+                    "Turn.vi": f'<Constant type="double" uid="1" value="3"/><Call target="{turn.name}" uid="2" inputs="X:1" outputs="X\'"/>' + OUT.format("double", "2.X'")})
+        shutil.copyfile(root / "A/Leaf.vi", root / "T/other" / turn.name)
+        note("run Ratio.vi, it calls a changed copy of a template", value("T", "Ratio.vi"), 360.0)
+        note("run Turn.vi, the project has a file with the name of the add-on's VI that it calls", value("T", "Turn.vi"), 3.0)
+        lv("quit")
+        with users_labview(ratio):
+            note("run Ratio.vi, the user has the template open", value("T", "Ratio.vi"), "refused")
+        with users_labview(turn):
+            note("run Turn.vi, the user has the add-on's VI open", value("T", "Turn.vi"), 3.0)
+        with users_labview(ratio, root / "T/Ratio.vi"):
+            pass
+        note("run Ratio.vi after a restart, its compiled code has the template", value("T", "Ratio.vi"), "refused")
     # VIs of the user with the names of lv's own
     (root / "H").mkdir()
     (root / "H/robot.lvproj").write_text(PROJECT, encoding="utf8")
@@ -248,6 +291,15 @@ def main(root: Path, out: Path, lv_root: Path) -> int:
     note("check All.vi, it calls VIs with the names of lv's own", "1 of 1 runnable" in (said := lv("check", root / "H/All.vi")) or said, True)
     note("see All.vi", (root / "all.png").exists() if (said := lv("see", root / "H/All.vi", "--under", "10", "-o", root / "all.png")) else said, True)
     note("those of them that lv has run", [f.stem for f in root.glob("ran-*.txt")], [])
+    # the user's LabVIEW does not answer
+    lv("quit")
+    with users_labview(root / "A/Leaf.vi") as (leaf,):
+        leaf.OpenFrontPanel(False, 1)
+        p = subprocess.run([sys.executable, "-c", BATCH, str(lv_root / "src"), *(str(root / "A" / v) for v in ("Leaf.vi", "Deep.vi", "Middle.vi"))],
+                           capture_output=True, text=True)
+        note("a check of 3 VIs in it: how often it waits, does it name the window", (p.stdout.count("no answer"), "Leaf.vi Front Panel" in p.stdout), (1, True))
+        leaf.CloseFrontPanel()
+        del leaf
     # a window that the user opens while a command gets no answer
     lv("quit")
     p = subprocess.run([sys.executable, "-c", TIMEOUT, str(lv_root / "src"), str(root / "A/Leaf.vi")], capture_output=True, text=True)

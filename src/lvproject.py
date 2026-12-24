@@ -22,6 +22,9 @@ from lvtext import Compact
 
 LABVIEW = Path(r"C:\Program Files\National Instruments")
 ADDONS = Path(r"C:\Program Files\NI\LVAddons")
+# the folders of LabVIEW and of an add-on that VIs are called from. Not templates and examples: those are copied
+LIBRARY = re.compile(rf"({re.escape(str(LABVIEW))}\\[^\\]+|{re.escape(str(ADDONS))}\\[^\\]+\\[^\\]+(\\win_\d+)?)"
+                     r"\\(vi\.lib|user\.lib|instr\.lib|resource|project|applibs|targets|menus)\\", re.I)
 
 
 def win(path: str) -> Path:
@@ -48,6 +51,11 @@ def repo(folder: Path) -> Path | None:
     return None
 
 
+def _real(path: str | Path) -> Path:
+    """The one path of what can be reached by several: a junction, a subst drive, the prefix for long paths."""
+    return Path(os.path.realpath(re.sub(r"^\\\\\?\\(UNC\\)?", lambda m: "\\\\" if m[1] else "", str(path))))
+
+
 def _first_commits(top: Path) -> set[str] | None:
     """What all clones and worktrees of a repository have in common. None when git cannot tell."""
     git = lambda *a: subprocess.run(["git", "-C", str(top), *a], capture_output=True, text=True).stdout.split()
@@ -63,12 +71,12 @@ def stand_in(loaded: Iterable[tuple[str, str]], folder: Path) -> str | None:
       - with the name of a file anywhere in this tree, in a library or class that is there too, or
       - from another worktree or clone of the same repository, also when this tree no longer has such a file.
     Without git the files beside the tree count too, at the place where the other copy has its own."""
-    folder = Path(os.path.realpath(folder))
+    folder = _real(folder)
     git = repo(folder)
     home = git or root(folder)
-    skip = tuple(os.path.normcase(d) + os.sep for d in (LABVIEW, ADDONS, CACHE))
-    its_repo = functools.cache(repo)
-    has = functools.cache(lambda at: Path(at).is_relative_to(home) and its_repo(Path(at)) == git)  # is this folder in our tree?
+    cache = os.path.normcase(CACHE) + os.sep
+    its_repo, real = functools.cache(repo), functools.cache(_real)
+    has = functools.cache(lambda at: at.is_relative_to(home) and its_repo(at) == git)  # is this folder in our tree?
     ours: dict[str, list[Path]] = {}  # file name -> the files of this tree
 
     @functools.cache
@@ -77,9 +85,10 @@ def stand_in(loaded: Iterable[tuple[str, str]], folder: Path) -> str | None:
         return here is None or there is None or bool(here & there)
 
     for name, path in loaded:
-        if os.path.normcase(path).startswith(skip) or path and has(os.path.dirname(path)):
+        if LIBRARY.match(path) or os.path.normcase(path).startswith(cache):
             continue
-        p = Path(os.path.realpath(path)) if path else None  # the tree can have a second path, by a junction or subst
+        at, file = os.path.split(path)  # few folders, many files
+        p = (_real(path) if os.path.islink(path) else real(at) / file) if path else None
         if p and has(p.parent):
             continue
         for f in files_in(home, ".vi", ".vim", ".vit", ".ctl", ".ctt", ".lvlib", ".lvclass", ".xctl", ".lvlibp", ".llb") if not ours else ():

@@ -59,7 +59,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # the bundled python d
 import lvfile  # noqa: E402  before the others: it sets the path to the engine
 import lvproject  # noqa: E402
 import lvtext  # noqa: E402
-from lvfile import CACHE, ROOT, Fail  # noqa: E402
+from lvfile import CACHE, ROOT, Fail, NoAnswer  # noqa: E402
 from lvproject import files_in, win  # noqa: E402
 from lvtext import Compact, Full  # noqa: E402
 
@@ -485,7 +485,7 @@ def main(argv):
     except Usage as e:
         print(f"lv {name}: {e}. Nothing is done.\n{_usage(name)}")
         return 2
-    except (Fail, ValueError, OSError, ET.ParseError) as e:
+    except (Fail, NoAnswer, ValueError, OSError, ET.ParseError) as e:
         print(e)
         return 1
 
