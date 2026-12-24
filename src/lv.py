@@ -59,7 +59,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # the bundled python d
 import lvfile  # noqa: E402  before the others: it sets the path to the engine
 import lvproject  # noqa: E402
 import lvtext  # noqa: E402
-from lvfile import CACHE, ROOT, Fail  # noqa: E402
+from lvfile import CACHE, ROOT, Fail, NoAnswer  # noqa: E402
 from lvproject import files_in, win  # noqa: E402
 from lvtext import Compact, Full  # noqa: E402
 
@@ -260,7 +260,7 @@ def cmd_see(paths, opt):
 def cmd_refresh(paths, opt):
     import lvsession
     from lvsession import Session
-    if not lvsession.is_open():
+    if not opt.get("--cache") and not lvsession.is_open():
         print("LabVIEW is not open: nothing holds an old copy, the next start reads the files from disk")
         return 0
     bad = 0
@@ -283,7 +283,7 @@ def cmd_refresh(paths, opt):
 
 def cmd_quit(args, opt):
     import lvsession
-    print("LabVIEW has quit" if lvsession.quit_kept() else "lv keeps no LabVIEW open")
+    print("LabVIEW has quit" if lvsession.quit_kept() else "another command is using LabVIEW" if lvsession.started() else "lv keeps no LabVIEW open")
 
 
 def cmd_find(words, opt):
@@ -485,7 +485,7 @@ def main(argv):
     except Usage as e:
         print(f"lv {name}: {e}. Nothing is done.\n{_usage(name)}")
         return 2
-    except (Fail, ValueError, OSError, ET.ParseError) as e:
+    except (Fail, NoAnswer, ValueError, OSError, ET.ParseError) as e:
         print(e)
         return 1
 

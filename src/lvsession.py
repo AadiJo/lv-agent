@@ -25,8 +25,9 @@ from typing import Any, NamedTuple
 import lvdiagram
 import lvfile
 import lvlayout
+import lvproject
 import lvtext
-from lvfile import CACHE, ROOT, SRC, Fail, working_copy
+from lvfile import CACHE, ROOT, SRC, Fail, NoAnswer, working_copy
 from lvtext import Compact
 
 
@@ -63,21 +64,31 @@ def _labview_pids():
             pids.add(e.pid)
         more = kernel.Process32NextW(snap, ctypes.byref(e))
     kernel.CloseHandle(snap)
-    return pids
+    return set(filter(_born, pids))  # one that has ended stays on the list for a moment
 
 
-def _runs(pid) -> bool:
-    """Is this process a LabVIEW.exe? Asking about one takes nothing, the list of all takes 10 ms."""
+def _born(pid) -> int:
+    """When this LabVIEW.exe started, in seconds since 1970; 0 when no LabVIEW runs under this number. Windows gives the number of a
+    process that has ended to another one. Asking about one takes nothing, the list of all takes 10 ms."""
+    return _times(pid)[0]
+
+
+def _times(pid) -> tuple[int, float]:
+    """_born() of this LabVIEW.exe, and the seconds of CPU time that it has used."""
     import ctypes
     from ctypes import wintypes
     kernel = ctypes.WinDLL("kernel32")
     kernel.OpenProcess.restype = wintypes.HANDLE
     if not (h := wintypes.HANDLE(kernel.OpenProcess(0x1000, False, pid))):  # PROCESS_QUERY_LIMITED_INFORMATION
-        return False
+        return 0, 0
     name, size, code = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024), wintypes.DWORD()
-    known = kernel.QueryFullProcessImageNameW(h, 0, name, ctypes.byref(size)) and kernel.GetExitCodeProcess(h, ctypes.byref(code))
+    born, ended, kernels, users = (ctypes.c_ulonglong() for _ in range(4))
+    known = (kernel.QueryFullProcessImageNameW(h, 0, name, ctypes.byref(size)) and kernel.GetExitCodeProcess(h, ctypes.byref(code))
+             and kernel.GetProcessTimes(h, *map(ctypes.byref, (born, ended, kernels, users))))
     kernel.CloseHandle(h)
-    return bool(known) and code.value == 259 and name.value.lower().endswith("\\labview.exe")  # STILL_ACTIVE
+    if not known or code.value != 259 or not name.value.lower().endswith("\\labview.exe"):  # STILL_ACTIVE
+        return 0, 0
+    return born.value // 10**7 - 11644473600, (kernels.value + users.value) / 10**7
 
 
 def is_open() -> bool:
@@ -85,8 +96,12 @@ def is_open() -> bool:
     return bool(_labview_pids())
 
 
+LOADED = (".vi", ".vim", ".vit", ".ctl", ".ctt", ".lvlib", ".lvclass", ".lvproj", ".xctl")
+
+
 def _windows(pids):
-    """Titles of the LabVIEW windows on the screen. A dialog of a running VI has none."""
+    """Titles of the LabVIEW windows on the screen. A dialog of a running VI has none. Not the one that shows how far LabVIEW
+    is with loading: no frame to resize it by, and its title is the file, where a panel's ends in "Front Panel"."""
     import ctypes
     from ctypes import wintypes
     user, titles = ctypes.windll.user32, []
@@ -99,7 +114,9 @@ def _windows(pids):
             user.GetClassNameW(h, text, 256)
             if text.value == "LVDChild":
                 user.GetWindowTextW(h, text, 256)
-                titles.append(text.value)
+                fixed = not user.GetWindowLongW(h, -16) & 0x40000  # GWL_STYLE, WS_THICKFRAME
+                if not (fixed and (text.value == "_Loading" or text.value.lower().endswith(LOADED))):
+                    titles.append(text.value)
         return True
     user.EnumWindows(look, 0)
     return titles
@@ -121,18 +138,56 @@ def _off_taskbar(users, up):
 
 
 def _kill(pids):
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.OpenProcess.restype = wintypes.HANDLE
     for pid in pids:
-        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+        if h := wintypes.HANDLE(kernel.OpenProcess(1, False, pid)):  # PROCESS_TERMINATE
+            kernel.TerminateProcess(h, 1)
+            kernel.CloseHandle(h)
 
 
-STARTED = CACHE / "started"  # the processes of the LabVIEW that lv started, as of the last command that used it
+STARTED = CACHE / "started"  # the LabVIEW that lv started: its process and _born(). Written at the last command that used it
 HOLDER = CACHE / "holder"  # locked while hold() holds that LabVIEW
+PROJECTS = CACHE / "projects"  # there while a command waits for hold() to take the projects that it opened
 KEPT = 600  # seconds that it stays open after the last command
+WORKING = 180  # more seconds at most for a LabVIEW that works: it can take 90 s to compile a robot project after refresh --cache
+# seconds of CPU time in 5 s that show that it works. Measured: up to 0.03 idle or behind a dialog, 4 and more while it compiles,
+# 0.15 and more when it shares one processor with nine busy programs
+BUSY = 0.06
 
 
-def _started():
+def _finishes(done: threading.Event, pids) -> bool:
+    """Wait for `done` for 5 s, and on while this LabVIEW works: it uses the CPU and has no window open. False when it stops first."""
+    used = lambda: sum(_times(pid)[1] for pid in pids)
+    for _ in range(WORKING // 5):
+        before = used()
+        if done.wait(5):
+            return True
+        if _windows(pids) or used() - before < BUSY:
+            return False
+    return False
+
+
+def started():
     """The LabVIEW that lv started, if it still runs."""
-    return set(filter(_runs, map(int, STARTED.read_text().split()))) if STARTED.exists() else set()
+    said = list(map(int, STARTED.read_text().split())) if STARTED.exists() else []
+    return {pid for pid in said if (born := _born(pid)) and (born in said or said == [pid])}  # an earlier lv wrote the process alone
+
+
+DIALOGS = {"", "Save changes? (Exit)"}  # of a VI that was stopped; LabVIEW converted VIs that were only loaded as callees
+
+
+def _end(ours) -> bool:
+    """End this LabVIEW that lv started. Every way to end one leads here: one with a window that the user opened, up to this
+    moment, is theirs from now on. False when it is, or there is none."""
+    ours = ours & _labview_pids()
+    if not set(_windows(ours)) <= DIALOGS:
+        STARTED.unlink(missing_ok=True)
+        return False
+    _kill(ours)
+    return bool(ours)
 
 
 def _lock(file) -> bool:
@@ -159,14 +214,12 @@ def _held() -> bool:
 
 
 def _quitting(ours) -> None:
-    """Wait until a LabVIEW that nobody holds any more is gone, and end it when a dialog stops it. One with a window is
-    the user's by now."""
-    for _ in range(50):  # it takes about a second
-        titles = _windows(ours)
-        # "": the dialog of a VI that was stopped. The other: LabVIEW converted VIs that were only loaded as callees.
-        if titles and set(titles) <= {"", "Save changes? (Exit)"}:
-            _kill(ours)
-        if titles or not ours & _labview_pids():
+    """Wait until a LabVIEW that nobody holds any more is gone, and end it when it does not go: a dialog stops it, or it
+    waits for a command that was killed."""
+    for left in range(100, -1, -1):  # it takes about a second
+        if not (ours := ours & _labview_pids()):
+            break
+        if (_windows(ours) or left == 50) and not _end(ours):
             break
         time.sleep(0.1)
 
@@ -184,37 +237,45 @@ def _start_holder() -> None:
 
 def hold() -> None:
     """Keep the LabVIEW that lv started open, by a reference to it, until no command has used it for KEPT seconds.
-    Commands do not go through here: each talks to LabVIEW itself. When the user has opened a window in it by then, it
-    stays open and is theirs."""
+    Commands do not go through here: each talks to LabVIEW itself. The projects that they open are held here too. When
+    the user has opened a window in it by then, it stays open and is theirs."""
     with HOLDER.open("a+") as held, (CACHE / "lock").open("a+") as turn:
-        app = _connect()
+        app: Any = _connect()
         for left in range(10, -1, -1):  # _held() has it for a moment
             if _lock(held):
                 break
             if not left:  # another hold() was faster
                 return
             time.sleep(0.05)
-        while ours := _started():
+        projects = []
+        while ours := started():
+            if PROJECTS.exists():
+                projects = [p for p in app.AllProjects or () if os.path.exists(p.Path)]  # not those of a deleted worktree
+                PROJECTS.unlink(missing_ok=True)
             if time.time() - STARTED.stat().st_mtime > KEPT and _lock(turn):
                 if time.time() - STARTED.stat().st_mtime > KEPT:  # no command came in between
+                    projects.clear()
                     del app
                     _disconnect()
                     _quitting(ours)
-                    STARTED.unlink(missing_ok=True)
                     return
                 _unlock(turn)
             time.sleep(0.5)
 
 
 def quit_kept() -> bool:
-    """Let the LabVIEW that lv keeps open quit now. False when there is none."""
-    if not (ours := _started()) or not _held():
+    """Let the LabVIEW that lv keeps open quit now. False when there is none, or a command is using it."""
+    if not (ours := started()):
         return False
-    os.utime(STARTED, (0, 0))  # its time is up
-    for _ in range(100):
-        if not _held():
-            break
-        time.sleep(0.1)
+    if _held():
+        os.utime(STARTED, (0, 0))  # its time is up
+        for _ in range(150):
+            if not _held():
+                break
+            time.sleep(0.1)
+    with (CACHE / "lock").open("a+") as turn:
+        if _lock(turn):
+            _quitting(ours)
     return not ours & _labview_pids()
 
 
@@ -261,14 +322,15 @@ class Session:
             if not left:
                 raise Fail("another lv command has been using LabVIEW for 5 minutes")
             time.sleep(0.25)
-        kept = _started()
+        kept = started()
         if kept and not _held():  # nobody holds it, so it is on its way out: wait for that
             _quitting(kept)
-            if not _windows(kept):
-                _kill(kept & _labview_pids())
-            kept = set()
+            kept = started()
         self.before = kept or _labview_pids()
         self.users = self.before if _windows(kept) else self.before - kept  # one with a window is the user's by now
+        self.places: dict[Path, Any] = {}  # folder -> its project's application, None for the main one. See _call_in()
+        self.projects = []  # those that this session opened
+        self.stuck: NoAnswer | None = None  # LabVIEW waits for the user: it is asked nothing more
         self.jobs = queue.Queue()
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
@@ -285,7 +347,7 @@ class Session:
             err = e
         up.set()
         if app and (ours := self._ours()) and not self.before:
-            STARTED.write_text(" ".join(map(str, ours)))
+            STARTED.write_text(" ".join(f"{pid} {_born(pid)}" for pid in ours))
             _start_holder()
         while (job := self.jobs.get()) is not None:
             fn, box, done = job
@@ -297,6 +359,8 @@ class Session:
                 box.append(e)
             done.set()
         if app:
+            self.places.clear()
+            self.projects.clear()
             del app
             _disconnect()
 
@@ -305,16 +369,69 @@ class Session:
         return (self.before or _labview_pids()) - self.users
 
     def _call(self, fn, timeout: float = 90):
+        if self.stuck:
+            raise self.stuck
         box, done = [], threading.Event()
         self.jobs.put((fn, box, done))
-        if not done.wait(timeout):
-            ours = self._ours()
-            _kill(ours)
-            raise Fail(f"LabVIEW gave no answer in {timeout} s" + (", stopped it. " if ours else ". It is the user's own, left running. ")
-                       + "It is usually behind a dialog: open LabVIEW by hand once and look (license wizard, missing VI search).")
+        if not done.wait(timeout - 5) and not _finishes(done, self._ours() or self.users):
+            shows = _windows(self._ours() or self.users)  # the one in front is the first
+            if _end(self._ours()):
+                raise Fail("LabVIEW gave no answer, stopped it. It is usually behind a dialog: open LabVIEW by hand once and look "
+                           "(license wizard, missing VI search).")
+            self.users = self.before or _labview_pids()  # the user's own, from the start or by a window opened since
+            window = "" if not shows else f", with the window {shows[0]!r} in front" if shows[0] else ", with a window without a title in front"
+            self.stuck = NoAnswer(f"LabVIEW gave no answer in {timeout:.0f} s, so the command stops here. It is the user's own, left running{window}. "
+                                  "The user has to answer or close what is open there. Then run the command again.")
+            raise self.stuck
         if isinstance(box[0], Exception):
             raise box[0]
         return box[0]
+
+    def _call_in(self, vi: Path, fn, timeout: float = 90):
+        """fn(the application that the VI belongs to), with the VI in memory. In the LabVIEW that lv started, that is the
+        one of the .lvproj around it: VIs of the same name in two worktrees are then two VIs, where the main application
+        takes the one it has in memory for both. The user's own LabVIEW opens the VI on its own, as do folders without a
+        project. Fails rather than use a VI of another worktree: see lvproject.stand_in()."""
+        folder = vi.parent
+
+        def find(app):
+            file = None if self.users else next(iter(sorted(lvproject.root(folder).glob("*.lvproj"))), None)
+            place = None
+            if file:
+                same = lambda p: os.path.normcase(p.Path) == os.path.normcase(str(file))
+                project = next(filter(same, app.AllProjects or ()), None)
+                if project is None:
+                    app._FlagAsMethod("OpenProject")
+                    try:
+                        project = app.OpenProject(str(file))
+                    except Exception as e:
+                        raise Fail(f"LabVIEW cannot open {file}: {_why(e)}") from None
+                    self.projects.append(project)
+                place = project.Application
+                place._FlagAsMethod("GetVIReference")
+            self.places[folder] = place
+
+        def go(app):
+            place = self.places[folder] or app
+            if place is app:  # LabVIEW would keep the mix-up in the compiled code of this VI
+                self._own(app, place, folder)
+            v = _open(place, vi)  # noqa: F841  keeps it in memory until fn is done
+            self._own(app, place, folder)
+            return fn(place)
+        if folder not in self.places:
+            self._call(find)
+        return self._call(go, timeout)
+
+    def _own(self, app, place, folder: Path) -> None:
+        """Fail when a VI from elsewhere is in memory that LabVIEW can take for one of the tree around this folder. In a
+        project that comes from the compiled code that LabVIEW keeps for each VI, under its path, size and date: it has the
+        paths of the subVIs, those of the other worktree if both were once open without a project."""
+        names, paths = _ask(place, helper_vi("paths"), {}, "names", "paths")
+        if p := lvproject.stand_in(zip(names or (), paths or (), strict=True), folder):
+            raise Fail(f"LabVIEW has {p} in memory and can take it for a VI of the project around {folder}. " + (
+                "Compiled code from an earlier mix-up does that: lv refresh --cache clears it, and LabVIEW compiles each VI again when it loads it. "
+                "If it is still there then, a VI was saved with that path." if place is not app else
+                "Close it in the LabVIEW that is open first." if self.users else "lv quit clears its memory."))
 
     def __exit__(self, *_):
         ours = self._ours()
@@ -323,11 +440,22 @@ class Session:
                 STARTED.touch()
                 break
             time.sleep(0.1)
+        earlier = False
+        if self.projects and _held():  # a project closes with its last reference
+            PROJECTS.touch()
+            for _ in range(100):
+                if not PROJECTS.exists() or not _held():
+                    break
+                time.sleep(0.05)
+            else:
+                earlier = True
         self.jobs.put(None)
         self.thread.join(20)
         if ours and (not _held() or set(_windows(ours)) == {""}):  # the dialog of a VI that was stopped blocks the next command
             _quitting(ours)
         self.lock.close()
+        if earlier:  # the hold() of an lv from before an update holds no projects: the next command starts a new one
+            quit_kept()
 
     def release(self) -> None:
         """Make LabVIEW let go of the files it was last asked about, so that they can be deleted."""
@@ -335,7 +463,7 @@ class Session:
 
     def compile(self, vi: Path) -> None:
         """Compile the VI now, else it has unsaved changes when the user opens it."""
-        self._call(lambda app: _open(app, vi).ExecState and None)
+        self._call_in(vi, lambda app: _open(app, vi).ExecState and None)
 
     def clear_cache(self) -> None:
         """Empty LabVIEW's compiled object cache."""
@@ -351,14 +479,14 @@ class Session:
         return self._geometry(vi, uids)
 
     def _geometry(self, vi, uids, place=None):
-        """`place` is the project that holds the copy to ask, else the VI as it is on its own."""
+        """`place` is the project that holds the copy to ask, else the one that the VI belongs to."""
         helper = helper_vi("geometry")
 
         def go(app):
             got = _ask(place or app, helper, {"path": str(vi), "uids": uids}, "position", "size", "joints", "error")
             return {u: lvdiagram.Placed(p[0], p[1], s[0], s[1], [int(n) for n in re.findall(r"<Val>(-?\d+)</Val>", j)]) if not e[0] else lvdiagram.Placed(0, 0, 0, 0, [])
                     for u, p, s, j, e in zip(uids, *got)}
-        return self._call(go)
+        return self._call(go) if place else self._call_in(vi, go)
 
     def arrange(self, vi: Path, steps: list[tuple[str, dict]]) -> None:
         """Run layout steps, (helper, its inputs), on the VI and save it."""
@@ -371,7 +499,7 @@ class Session:
                 if failed:
                     raise Fail(f"LabVIEW refuses {name} {inputs}: {code} {source}")
             v.SaveInstrument()
-        self._call(go)
+        self._call_in(vi, go)
 
     def edit(self, vi: Path, deletes: Iterable[int] = (), wires: Iterable[tuple[int, int]] = (), donor: Path | None = None,
              grafts: Iterable[tuple[int, int, tuple[int, int]]] = ()) -> None:
@@ -397,7 +525,7 @@ class Session:
                 d.SaveInstrument()
             if failed:
                 raise Fail(f"LabVIEW refuses the edit: {code} {source}")
-        self._call(go)
+        self._call_in(vi, go)
 
     def describe(self, vi: Path, text: str) -> None:
         """Give the VI this description, the one of File > VI Properties > Documentation, and save it."""
@@ -405,7 +533,7 @@ class Session:
             v = _open(app, vi)
             v.Description = text
             v.SaveInstrument()
-        self._call(go)
+        self._call_in(vi, go)
 
     def panel_window(self, vi: Path, width: int, height: int) -> None:
         """Make the front panel window show this much of the panel."""
@@ -414,7 +542,7 @@ class Session:
             left, top = v.FPWinPanelBounds[:2]
             v.FPWinPanelBounds = left, top, left + width, top + height
             v.SaveInstrument()
-        self._call(go)
+        self._call_in(vi, go)
 
     def link(self, vi: Path, jobs: list[tuple[int, Path, str]]) -> list:
         """Make controls and constants instances of a typedef again. jobs: [(uid, .ctl, kind)]. Returns the errors."""
@@ -427,7 +555,7 @@ class Session:
             v.SaveInstrument()
             del v, held
             return got
-        got = self._call(go)
+        got = self._call_in(vi, go)
         lvfile.new_size(vi)
         return got
 
@@ -446,14 +574,14 @@ class Session:
                 return None
             names, notes, why = _ask(app, helper, {"path": str(vi)}, "errors", "details", "source")
             return list(dict.fromkeys(_unxml(v) for v in re.findall(r"<Val>(.*?)</Val>", names, re.S))) or [why or "broken, LabVIEW lists no reason"]
-        return self._call(ask)
+        return self._call_in(vi, ask)
 
     def see(self, vi: Path, panel: Path | None = None, diagram: Path | None = None) -> None:
         def go(app):
             v = _open(app, vi)
             with _panel(v):
                 _print(v, panel, diagram)
-        self._call(go)
+        self._call_in(vi, go)
 
     def run(self, vi: Path, values: dict, outputs: list[str], charts: dict[str, str], seconds: float, png: Path | None) -> tuple[str, dict]:
         """(how it ended, values of the outputs). `charts` is name -> type."""
@@ -485,7 +613,7 @@ class Session:
                     if alive:
                         v.Abort()
             return end, got
-        return self._call(go, seconds + 60)
+        return self._call_in(vi, go, seconds + 60)
 
     def loaded(self, vis: Iterable[Path], state=True) -> list[Loaded]:
         """The copies of these VIs that the user's LabVIEW has in memory. Without `state` nobody asks whether they are
@@ -562,9 +690,10 @@ class Session:
 
 
 def helper_vi(name: str, **places: str) -> Path:
-    """One of the VIs in helpers/, composed when it is first needed. `places` fill the @NAME@s in its text."""
+    """One of the VIs in helpers/, composed when it is first needed. `places` fill the @NAME@s in its text. No VI of the
+    user's has such a name: LabVIEW would take that one, when it is in memory."""
     src = ROOT / "helpers" / f"{name}.xml"
-    vi = CACHE / (name + ("-" + hashlib.sha1(repr(places).encode()).hexdigest()[:8] if places else "") + ".vi")
+    vi = CACHE / ("lv-agent-" + name + ("-" + hashlib.sha1(repr(places).encode()).hexdigest()[:8] if places else "") + ".vi")
     if not vi.exists() or vi.stat().st_mtime < src.stat().st_mtime:
         CACHE.mkdir(parents=True, exist_ok=True)
         text = src.read_text(encoding="utf8")
@@ -661,6 +790,8 @@ def _open(app, vi):
         v = app.GetVIReference(str(vi), "", False, 0)
     except Exception as e:
         raise Fail(f"LabVIEW cannot load {os.path.basename(str(vi))}: {_why(e)}") from None
+    if os.path.normcase(v.Path) != os.path.normcase(str(vi)) and not (os.path.exists(v.Path) and os.path.samefile(v.Path, vi)):
+        raise Fail(f"LabVIEW has another VI of that name in memory, {v.Path or 'not saved yet'}, and gives that one for {vi}. Close it there first.")
     v._FlagAsMethod("Run", "Abort", "SetControlValue", "GetControlValue", "OpenFrontPanel", "CloseFrontPanel", "PrintVIToHTML", "Revert", "SaveInstrument")
     return v
 

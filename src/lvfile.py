@@ -41,6 +41,10 @@ class Fail(Exception):
     """A message for the agent, printed without a traceback."""
 
 
+class NoAnswer(Exception):
+    """LabVIEW waits for the user, so the command ends. No Fail: what goes on after one would only wait again."""
+
+
 class CannotRepack(Fail):
     """pylabview cannot put together every VI that it can take apart."""
 
