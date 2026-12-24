@@ -260,7 +260,7 @@ def cmd_see(paths, opt):
 def cmd_refresh(paths, opt):
     import lvsession
     from lvsession import Session
-    if not lvsession.is_open():
+    if not opt.get("--cache") and not lvsession.is_open():
         print("LabVIEW is not open: nothing holds an old copy, the next start reads the files from disk")
         return 0
     bad = 0
@@ -283,7 +283,7 @@ def cmd_refresh(paths, opt):
 
 def cmd_quit(args, opt):
     import lvsession
-    print("LabVIEW has quit" if lvsession.quit_kept() else "lv keeps no LabVIEW open")
+    print("LabVIEW has quit" if lvsession.quit_kept() else "another command is using LabVIEW" if lvsession.started() else "lv keeps no LabVIEW open")
 
 
 def cmd_find(words, opt):

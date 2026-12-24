@@ -34,6 +34,15 @@ def root(folder: Path) -> Path:
     return next((d for d in (folder, *folder.parents) if any(d.glob("*.lvproj"))), folder)
 
 
+def is_twin(vi: Path, home: Path) -> bool:
+    """Does this VI belong to another copy of the project in `home`, such as a second worktree? That is one with a .lvproj of
+    the same name. Folders without any: when `home` has a file of the VI's name."""
+    if vi.is_relative_to(LABVIEW) or vi.is_relative_to(ADDONS) or (there := root(vi.parent)) == home:
+        return False
+    ours, theirs = ({f.name.lower() for f in d.glob("*.lvproj")} for d in (home, there))
+    return bool(ours & theirs) and not there.samefile(home) if ours or theirs else (home / vi.name).exists()
+
+
 def files_in(folder: Path, *kinds: str) -> list[Path]:
     """The user's files with one of these endings, in this folder and below it."""
     found = []

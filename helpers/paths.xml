@@ -1,0 +1,12 @@
+<VI _name="paths.vi" description="Path of each VI that is in memory where this one runs.">
+ <Node _name="Property Node" type="{LV.Application}" fields="read+App.AllVIs" uid="10" inputs="reference:,error in (no error):" outputs="reference out:,error out:,App.AllVIs"/>
+ <Structure _name="For Loop" uid="20" label="one VI per turn">
+  <Tunnel _id="In1" uid="21" mode="index" in="10"/>
+  <Node _name="Open VI Reference" uid="22" inputs="vi path:21,error in (no error):" outputs="vi reference,error out"/>
+  <Node _name="Property Node" type="{LV.VI}" fields="read+VI Path" uid="23" inputs="reference:22.vi reference,error in (no error):22.error out" outputs="reference out,error out:,VI Path"/>
+  <Node _name="Close Reference" uid="24" inputs="reference:23.reference out,error in (no error):" outputs="error out:"/>
+  <Tunnel _id="Out1" uid="31" mode="index" in="23.VI Path"/>
+ </Structure>
+ <Indicator _name="names" type="array{string}" uid="40" value="[]" in="10"/>
+ <Indicator _name="paths" type="array{path}" uid="41" value="[]" in="31"/>
+</VI>
