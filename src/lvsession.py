@@ -70,18 +70,25 @@ def _labview_pids():
 def _born(pid) -> int:
     """When this LabVIEW.exe started, in seconds since 1970; 0 when no LabVIEW runs under this number. Windows gives the number of a
     process that has ended to another one. Asking about one takes nothing, the list of all takes 10 ms."""
+    return _times(pid)[0]
+
+
+def _times(pid) -> tuple[int, float]:
+    """_born() of this LabVIEW.exe, and the seconds of CPU time that it has used."""
     import ctypes
     from ctypes import wintypes
     kernel = ctypes.WinDLL("kernel32")
     kernel.OpenProcess.restype = wintypes.HANDLE
     if not (h := wintypes.HANDLE(kernel.OpenProcess(0x1000, False, pid))):  # PROCESS_QUERY_LIMITED_INFORMATION
-        return 0
+        return 0, 0
     name, size, code = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024), wintypes.DWORD()
-    born, *others = (ctypes.c_ulonglong() for _ in range(4))
+    born, ended, kernels, users = (ctypes.c_ulonglong() for _ in range(4))
     known = (kernel.QueryFullProcessImageNameW(h, 0, name, ctypes.byref(size)) and kernel.GetExitCodeProcess(h, ctypes.byref(code))
-             and kernel.GetProcessTimes(h, ctypes.byref(born), *map(ctypes.byref, others)))
+             and kernel.GetProcessTimes(h, *map(ctypes.byref, (born, ended, kernels, users))))
     kernel.CloseHandle(h)
-    return born.value // 10**7 - 11644473600 if known and code.value == 259 and name.value.lower().endswith("\\labview.exe") else 0  # STILL_ACTIVE
+    if not known or code.value != 259 or not name.value.lower().endswith("\\labview.exe"):  # STILL_ACTIVE
+        return 0, 0
+    return born.value // 10**7 - 11644473600, (kernels.value + users.value) / 10**7
 
 
 def is_open() -> bool:
@@ -145,7 +152,22 @@ STARTED = CACHE / "started"  # the LabVIEW that lv started: its process and _bor
 HOLDER = CACHE / "holder"  # locked while hold() holds that LabVIEW
 PROJECTS = CACHE / "projects"  # there while a command waits for hold() to take the projects that it opened
 KEPT = 600  # seconds that it stays open after the last command
-WORKING = 180  # more seconds for a LabVIEW without a dialog: it can take 90 s to compile a robot project after refresh --cache
+WORKING = 180  # more seconds at most for a LabVIEW that works: it can take 90 s to compile a robot project after refresh --cache
+# seconds of CPU time in 5 s that show that it works. Measured: up to 0.03 idle or behind a dialog, 4 and more while it compiles,
+# 0.15 and more when it shares one processor with nine busy programs
+BUSY = 0.06
+
+
+def _finishes(done: threading.Event, pids) -> bool:
+    """Wait for `done` for 5 s, and on while this LabVIEW works: it uses the CPU and has no window open. False when it stops first."""
+    used = lambda: sum(_times(pid)[1] for pid in pids)
+    for _ in range(WORKING // 5):
+        before = used()
+        if done.wait(5):
+            return True
+        if _windows(pids) or used() - before < BUSY:
+            return False
+    return False
 
 
 def started():
@@ -351,7 +373,7 @@ class Session:
             raise self.stuck
         box, done = [], threading.Event()
         self.jobs.put((fn, box, done))
-        if not done.wait(timeout) and (_windows(self._ours() or self.users) or not done.wait(WORKING)):
+        if not done.wait(timeout - 5) and not _finishes(done, self._ours() or self.users):
             shows = _windows(self._ours() or self.users)  # the one in front is the first
             if _end(self._ours()):
                 raise Fail("LabVIEW gave no answer, stopped it. It is usually behind a dialog: open LabVIEW by hand once and look "

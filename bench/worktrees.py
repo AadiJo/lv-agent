@@ -53,11 +53,11 @@ sys.path.insert(0, sys.argv[1])
 import lvsession as s
 from pathlib import Path
 ended = []
-s._kill, s.WORKING = ended.extend, 1
+s._kill = ended.extend
 def work(app):
     v = s._open(app, Path(sys.argv[2]))
     v.OpenFrontPanel(False, 1)
-    time.sleep(5)
+    time.sleep(8)
 with s.Session() as lv:
     lv._call(lambda app: None)
     try:
@@ -72,8 +72,22 @@ import sys, time
 sys.path.insert(0, sys.argv[1])
 import lv, lvsession as s
 s.Session._call.__defaults__ = s.Session._call_in.__defaults__ = 2,
-s._open = lambda *_: time.sleep(5)
+s._open = lambda *_: time.sleep(8)
 lv.main(["check", *sys.argv[2:]])
+"""
+# a check in the LabVIEW of lv, without a window and frozen. Prints how many seconds it takes
+FROZEN = """
+import ctypes, sys, time
+sys.path.insert(0, sys.argv[1])
+import lv, lvsession as s
+k = ctypes.WinDLL("kernel32")
+k.OpenProcess.restype = ctypes.c_void_p
+for pid in s.started():
+    ctypes.WinDLL("ntdll").NtSuspendProcess(ctypes.c_void_p(k.OpenProcess(0x0800, False, pid)))  # PROCESS_SUSPEND_RESUME
+s.Session._call.__defaults__ = s.Session._call_in.__defaults__ = 2,
+start = time.time()
+lv.main(["check", sys.argv[2]])
+print(round(time.time() - start))
 """
 REFUSED = {"LabVIEW would use": "refused", "LabVIEW has": "refused", "LabVIEW cannot open": "refused"}
 EXAMPLES = Path(r"C:\Program Files\National Instruments\LabVIEW 2026\examples")
@@ -300,6 +314,12 @@ def main(root: Path, out: Path, lv_root: Path) -> int:
         note("a check of 3 VIs in it: how often it waits, does it name the window", (p.stdout.count("no answer"), "Leaf.vi Front Panel" in p.stdout), (1, True))
         leaf.CloseFrontPanel()
         del leaf
+    # the LabVIEW of lv does not answer, and does not work either
+    lv("quit")
+    lv("check", root / "A/Leaf.vi")
+    p = subprocess.run([sys.executable, "-c", FROZEN, str(lv_root / "src"), str(root / "A/Leaf.vi")], capture_output=True, text=True)
+    said, _, seconds = p.stdout.strip().rpartition("\n")
+    note("a check in a frozen LabVIEW of lv: is it stopped, within 30 s", ("stopped it" in said, seconds.isdigit() and int(seconds) < 30), (True, True))
     # a window that the user opens while a command gets no answer
     lv("quit")
     p = subprocess.run([sys.executable, "-c", TIMEOUT, str(lv_root / "src"), str(root / "A/Leaf.vi")], capture_output=True, text=True)
