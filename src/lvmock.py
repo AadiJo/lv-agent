@@ -296,9 +296,9 @@ def _ready(text: Compact, vi: Path, trial: Path) -> Iterator[Ready]:
                for e in root.findall("Change")]
     if any(not r.title or not r.uids for r in reasons):
         raise Fail("a <Change> needs a title and the uids of what it changes")
+    ours = _numbered(root, vi)
     for e in root.findall("Change"):
         root.remove(e)
-    ours = _numbered(root, vi, set(re.findall(r"\d+", text)))
     reasons = [r._replace(uids=[ours.get(u, u) for u in r.uids]) for r in reasons]
     icons: dict[str, str] = {}                                # name -> the VI whose icon it takes
     for e in root.iter("Placeholder"):
@@ -335,14 +335,16 @@ def _ready(text: Compact, vi: Path, trial: Path) -> Iterator[Ready]:
             drop(f)
 
 
-def _numbered(root: ET.Element, vi: Path, written: set[str]) -> dict[str, str]:
+def _numbered(root: ET.Element, vi: Path) -> dict[str, str]:
     """Give each new comment, and each element whose uid is a name, a number that neither the text nor the VI has: lv
-    write would pick one itself, and it could be that of a comment that goes. None is one of the numbers `written` anywhere in the text: a wire from an object
-    that is not there must not find one. Returns {uid in the text: the new one}."""
+    write would pick one itself, and it could be that of a comment that goes. None is a number that the text has
+    anywhere, also in a <Change>: a wire from an object that is not there must not find one. Returns {uid in the text:
+    the new one}."""
     old = lvmerge.Doc(lvfile.read(vi)).el if vi.exists() else {}
     comments = {u for u, e in old.items() if e.tag == "FreeLabel"}
     code = {u for e in root.iter() if e.tag != "FreeLabel" and (u := e.get("uid"))}
     # LabVIEW numbers on from the last one: some way past that, no message can mean both
+    written = set(re.findall("[0-9]+", " ".join(v for e in root.iter() for v in e.attrib.values())))
     top = max((int(u) for u in {*old, *code} if NUMBER.fullmatch(u)), default=0)
     free = (n for n in map(str, itertools.count(top + 5000)) if n not in written)
     ours = {u: next(free) for u in sorted(code) if not NUMBER.fullmatch(u)}
@@ -458,7 +460,7 @@ def _name_tag(name: str) -> "Image.Image":
 
 def _lines(name: str) -> list[str]:
     """The name on at most four lines of seven characters. A longer word loses its vowels from the end, then its end."""
-    words = [w.upper() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", name)]
+    words = [w.upper() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+", name)]
     lines: list[str] = []
     for w in words:
         while len(w) > 7 and (vowels := [i for i, c in enumerate(w) if i and c in "AEIOU"]):
