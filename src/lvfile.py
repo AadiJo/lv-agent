@@ -132,9 +132,11 @@ def beside(vi: Path, what: str) -> Path:
 
 
 def unused(vi: Path, what: str) -> Path:
-    """A name as beside() gives, that no file has: whatever lies there is not ours to replace or delete."""
+    """A name as beside() gives, that no file has: whatever lies there is not ours to replace or delete. Nor has one a
+    name that starts with it, as the working copies of that copy will."""
+    there = [f.name.lower() for f in vi.parent.iterdir()] if vi.parent.is_dir() else []
     n, to = 1, beside(vi, what)
-    while to.exists():
+    while any(f.startswith(f"{to.stem}.".lower()) for f in there):
         n += 1
         to = beside(vi, f"{what}-{n}")
     return to

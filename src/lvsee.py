@@ -118,8 +118,9 @@ def _show(vi, uids):
         found, hidden, front, unprinted = {}, [], {}, []
         for uid in uids:
             e = heap.full.get(str(s.terminal.get(str(uid), uid)))
-            while e is not None and e.get("class") != "diag" and e.find("bounds") is None:
-                e = up.get(e)                                 # a tunnel, a shift register: the structure it belongs to
+            # a tunnel, a shift register: the structure it belongs to. The sRN holds those of a frame and has no place
+            while e is not None and e.get("class") != "diag" and (e.find("bounds") is None or e.get("class") == "sRN"):
+                e = up.get(e)
             if e is None or e.get("class") == "diag" and int(e.get("uid")) == s.diagram:
                 raise ValueError(f"no element {uid} on the diagram. Take the uid from lv read.")
             target, at, turn = e, e, {}

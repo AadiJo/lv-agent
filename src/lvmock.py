@@ -117,7 +117,7 @@ def _pair(lv: Session, vi: Path, trial: Path, ready: Ready, moved: dict[str, str
     """`moved`: {uid in the text: uid in `trial`} where lv write says that they differ."""
     old, new, asked = lvfile.read(vi), lvfile.read(trial), lvtext.from_compact(ready.text, trial)
     in_old, in_new, kept = _same(asked, old), _same(asked, new, moved), _same(old, new)
-    # what the text changes, objects before the borders of structures: the frame of the first one is on show
+    # what the text changes, objects before the borders of structures
     text, was = lvmerge.Doc(asked), lvmerge.Doc(old)
     touched = [(u, text) for u in lvmerge.changed(old, asked)[0]] + [(u, was) for u in lvmerge.changed(asked, old)[0]]
     touched.sort(key=lambda t: t[1].el[t[0]].tag in BORDER)
@@ -129,12 +129,24 @@ def _pair(lv: Session, vi: Path, trial: Path, ready: Ready, moved: dict[str, str
         if lost := [u for u in r.uids if u not in text.el and u not in was.el]:
             raise Fail(f'<Change title="{r.title}">: no element {lost[0]} in the text or in the VI')
 
+    # a comment lies where its near= is, not where the text has it: known by its words then
+    drawn, taken = lvmerge.Doc(new), set(in_new.values())
+    for u, e in text.el.items():
+        if e.tag == "FreeLabel" and u not in in_new:
+            for n, c in drawn.el.items():
+                if c.tag == "FreeLabel" and n not in taken and c.get("comment") == e.get("comment"):
+                    in_new[u] = n
+                    taken.add(n)
+                    break
+
     here = {u: u for u in was.el}
     names = lambda r, to, to_was: [n for u in r.uids if (n := to.get(u) or to_was.get(u))]
     about = [(r, names(r, in_old, here), names(r, in_new, kept)) for r in ready.reasons]
-    homes = lambda to, to_was: [h for u, doc in touched if (h := _home(doc, u, to if doc is text else to_was))]
-    then = lvsee.photo(lv, vi, homes(in_old, here) + [u for _, uids, _ in about for u in uids], stale, lvsee.RED)
-    now = lvsee.photo(lv, trial, homes(in_new, kept) + [u for _, _, uids in about for u in uids], fresh, lvsee.GREEN)
+    # both pictures show the frames that the boxes of either are in, then those of what has no box
+    seen = [*((u, drawn) for u in fresh), *((u, was) for u in stale), *touched]
+    homes = lambda to, to_was, to_new: [h for u, doc in seen if (h := _home(doc, u, to if doc is text else to_was if doc is was else to_new))]
+    then = lvsee.photo(lv, vi, homes(in_old, here, _same(new, old)) + [u for _, uids, _ in about for u in uids], stale, lvsee.RED)
+    now = lvsee.photo(lv, trial, homes(in_new, kept, {u: u for u in drawn.el}) + [u for _, _, uids in about for u in uids], fresh, lvsee.GREEN)
     notes = [n for n in dict.fromkeys(now.notes + then.notes) if not n.startswith("not in this picture")]
     if len(notes) < len(set(now.notes + then.notes)):
         notes.append("the proposal changes more than one frame of a structure and a picture shows only one of them. "
@@ -142,10 +154,10 @@ def _pair(lv: Session, vi: Path, trial: Path, ready: Ready, moved: dict[str, str
 
     boxes = [(r, [b for b in (then.around(olds), now.around(news)) if b]) for r, olds, news in about]
     # the picture of an empty diagram has no size
-    drawn = [(p.top, p.left, p.top + p.im.height, p.left + p.im.width) for p in (then, now) if p.im.width]
-    if not drawn:
+    sizes = [(p.top, p.left, p.top + p.im.height, p.left + p.im.width) for p in (then, now) if p.im.width]
+    if not sizes:
         raise Fail("nothing that the proposal changes can be shown in a picture")
-    whole = _union(drawn)
+    whole = _union(sizes)
     if whole[3] - whole[1] > WHOLE[0] or whole[2] - whole[0] > WHOLE[1]:
         near = [b for b in (then.around(stale), now.around(fresh), *(b for _, bs in boxes for b in bs)) if b]
         if not near:
@@ -185,7 +197,8 @@ def _same(of: Full, to: Full, moved: dict[str, str] | None = None) -> dict[str, 
 def _changed(old: Full, new: Full, asked: set[str]) -> list[str]:
     """The uids in `new` to draw a box around: what is new or different there. A rebuild of the diagram changes a little
     on objects that nobody touched, so what is only different counts when it is one of `asked`. One box says enough about
-    a new structure and all that is in it, and none is needed around a loop because one of its tunnels is new."""
+    a new structure and all that is in it. A structure gets one for its border, a tunnel or a frame, when no other box
+    tells why that is different: none for a tunnel that is new, or wired to an object that is."""
     uids, _ = lvmerge.changed(old, new)
     doc, had = lvmerge.Doc(new), lvmerge.Doc(old)
     lvmerge.align(doc, had)
@@ -197,7 +210,12 @@ def _changed(old: Full, new: Full, asked: set[str]) -> list[str]:
                 return True
         return False
     told = [u for u in uids if (u in added or u in asked) and not inside_new(u)]
-    return [u for u in told if doc.el[u].tag not in BORDER] or told
+    objects = {u for u in told if doc.el[u].tag not in BORDER}
+
+    def explained(u: str) -> bool:
+        ends = {wire.partition(".")[0] for d in (doc, had) for _, wire in lvmerge.reads(d.el[u])}
+        return any(e in objects or e not in doc.el or e not in had.el for e in ends)
+    return [u for u in told if u in objects or u not in added and not explained(u)] or told
 
 
 def _home(doc: lvmerge.Doc, uid: str, there: dict[str, str]) -> str | None:
