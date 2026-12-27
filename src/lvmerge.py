@@ -19,6 +19,7 @@ from lvtext import Full, join, pairs
 SINK = ("selectin", "maxin", "timeoutin", "condin")     # attributes that read a wire
 SOURCE = ("count", "maxout", "selectout")     # attributes that name a wire
 FRAME = ("CaseFrame", "Diagram")
+EVENT = ("Event Data Node", "Event Filter Node")     # LabVIEW's own, at most one of each in a frame: a rebuild makes them anew
 GONE = "(not there)"
 
 
@@ -160,7 +161,12 @@ def _sequence(e):
 
 def moving(e):
     """Does this element get a new uid when the VI is rebuilt?"""
-    return e.tag in ("Tunnel", "ShiftReg", "Left", "Right", "Condition", "FreeLabel") + FRAME or e.get("_name") == "Feedback Node"
+    return e.tag in ("Tunnel", "ShiftReg", "Left", "Right", "Condition", "FreeLabel") + FRAME or e.tag == "Node" and e.get("_name") == "Feedback Node"
+
+
+def _of_event(e):
+    """Is this one of the nodes that LabVIEW puts in an event frame? A constant or control can have the same name."""
+    return e.tag == "Node" and e.get("_name") in EVENT
 
 
 def reads(e):
@@ -188,7 +194,7 @@ def _pair_up(xs, ys, score, least):
 def _match(ref, oth, known=()):
     """{uid in oth: uid in ref} of the same objects. `known` uids already mean the same in both."""
     def one(e, r):
-        if moving(e) or moving(r) or e.tag != r.tag:
+        if moving(e) or moving(r) or e.tag != r.tag or _of_event(e) or _of_event(r):
             return False
         if not known:
             return True
@@ -205,14 +211,14 @@ def _match(ref, oth, known=()):
         return 2 * _alike(oa, ob) + 2 * _alike(sa, sb) + 0.3 * near
 
     def frame(a, b):
-        inside = lambda f: {c.get("uid") for c in f if not moving(c)}
+        inside = lambda f: {c.get("uid") for c in f if not moving(c) and not _of_event(c)}
         return 2 * (a.get("selector") == b.get("selector")) + _alike(inside(a), inside(b)) + 0.1 * (a.get("uid") == b.get("uid"))
 
     words = lambda a, b: difflib.SequenceMatcher(None, a.get("comment") or "", b.get("comment") or "").ratio()
     todo = [(oth.el[u], ref.el[r]) for u, r in same.items()][::-1]     # a structure before its frames
     while todo:
         p, q = todo.pop()
-        kids = lambda doc, el, tag, side="": [c for c in el if (c.tag == tag or c.get("_name") == tag) and moving(c) and (c.get("_id") or "").startswith(side)
+        kids = lambda doc, el, tag, side="": [c for c in el if (c.tag == tag or c.get("_name") == tag) and (moving(c) or _of_event(c)) and (c.get("_id") or "").startswith(side)
                                               and c.get("uid") not in (taken if doc is ref else same)]
         pairs = []
         if p.tag in FRAME and not _sequence(oth.up[p.get("uid")]):
@@ -228,7 +234,7 @@ def _match(ref, oth, known=()):
         for tag in FRAME:
             pairs += _pair_up(kids(oth, p, tag), kids(ref, q, tag), frame, 0.4)
         pairs += _pair_up(kids(oth, p, "FreeLabel"), kids(ref, q, "FreeLabel"), words, 0.6)
-        for tag in ("Left", "Right", "Condition"):
+        for tag in ("Left", "Right", "Condition", *EVENT):
             pairs += zip(kids(oth, p, tag), kids(ref, q, tag))
         for a, b in pairs:
             same[a.get("uid")] = b.get("uid")

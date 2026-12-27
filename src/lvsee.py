@@ -1,6 +1,9 @@
 """A picture of a piece of a block diagram, with a red box around what matters in it."""
+import tempfile
 import xml.etree.ElementTree as ET
+from collections.abc import Collection
 from pathlib import Path
+from typing import TYPE_CHECKING, NamedTuple
 
 import lvdiagram
 import lvlayout
@@ -8,57 +11,97 @@ from frame_images import ALL_FRAMES_DRAWN
 from lvfile import opened, working_copy
 from lvsession import Session
 
+if TYPE_CHECKING:
+    from PIL import Image                                     # slow to load
 
-def piece(vi: Path, uids: list[str], marks: list[str], to: Path) -> tuple[str | None, list[str]]:
-    """Picture the piece of the diagram that holds `uids`, all of it when there are none, into `to`, with a red box around
-    each of `marks`: (its size and what is marked, notes). None instead of the first when nothing can be shown.
-    The picture is of a copy, in which the structures show the frames that hold these objects."""
+type Box = tuple[int, int, int, int]                          # top, left, bottom, right
+
+RED, GREEN = (224, 49, 49), (47, 158, 68)
+
+
+class Photo(NamedTuple):
+    """A picture of a whole diagram, and where things are in it."""
+    im: "Image.Image"
+    top: int                                                  # the place on the diagram of the picture's first pixel
+    left: int
+    found: dict[str, tuple[Box, bool]]                        # uid -> (its rectangle on the diagram, is it a structure)
+    drawn: list[Box]                                          # the rectangles of all that the root diagram draws
+    notes: list[str]
+
+    def around(self, uids: Collection[str]) -> Box | None:
+        """The piece of the diagram that shows these objects. None when none of them is in the picture."""
+        # around a structure a little, around a small object enough to see what it is wired to
+        edges = [(box, 12 if structure else 90) for u, (box, structure) in self.found.items() if u in uids]
+        if not edges:
+            return None
+        bottom, right = self.top + self.im.height, self.left + self.im.width
+        box = (max(self.top, min(b[0] - e for b, e in edges)), max(self.left, min(b[1] - e for b, e in edges)),
+               min(bottom, max(b[2] + e for b, e in edges)), min(right, max(b[3] + e for b, e in edges)))
+        if box[0] >= box[2] or box[1] >= box[3]:
+            return None
+        # an object that the edge would cut a little off comes in whole
+        cut = [r for r in self.drawn if lvdiagram.hits(r, box) and max(box[0] - r[0], box[1] - r[1], r[2] - box[2], r[3] - box[3]) <= 48]
+        return (max(self.top, min([box[0]] + [r[0] - 6 for r in cut])), max(self.left, min([box[1]] + [r[1] - 6 for r in cut])),
+                min(bottom, max([box[2]] + [r[2] + 6 for r in cut])), min(right, max([box[3]] + [r[3] + 6 for r in cut])))
+
+    def cut(self, box: Box) -> "Image.Image":
+        """This piece of the diagram, white where it reaches past the picture."""
+        from PIL import Image
+        out = Image.new("RGB", (box[3] - box[1], box[2] - box[0]), "white")
+        out.paste(self.im, (self.left - box[1], self.top - box[0]))
+        return out
+
+
+def photo(lv: Session, vi: Path, uids: Collection[str], marks: Collection[str], color=RED) -> Photo:
+    """Picture the diagram with a box around each of `marks`. The picture is of a copy, in which the structures show the
+    frames that hold `uids` and `marks`."""
     from PIL import Image, ImageOps
     notes = []
-    with working_copy(vi, "see") as copy:
+    with working_copy(vi, "see") as copy, tempfile.TemporaryDirectory() as tmp:
         found, hidden, drawn, unseen, wires, unprinted = _show(copy, list(dict.fromkeys([*uids, *marks])))
         if unprinted:
             notes.append(f"LabVIEW leaves these comments out of a printed picture: {', '.join('#' + u for u in unprinted)}. lv read shows their words.")
-        if not found:
-            return None, notes
-        with Session() as lv:
-            lv.see(copy, diagram=to)
-            joints = [a.joints for a in lv.geometry(copy, wires).values()] if wires else []
-            lv.release()
+        if not drawn and not wires:
+            return Photo(Image.new("RGB", (0, 0)), 0, 0, found, drawn, notes)     # LabVIEW prints nothing for an empty diagram
+        if hidden:
+            notes.append(f"not in this picture, they lie in another frame of a structure: {', '.join('#' + u for u in hidden)}. Take a picture of each: lv see {vi.name} --under UID --mark UID")
+        lv.see(copy, diagram=Path(tmp, "d.png"))
+        joints = [a.joints for a in lv.geometry(copy, wires).values()] if wires else []
+        lv.release()
+        with Image.open(Path(tmp, "d.png")) as png:
+            im = png.convert("RGB")
     # the picture starts where the first object or wire does, a wire is drawn with 3 px around it. Comments that
     # LabVIEW does not print take room in the picture of one VI and none in another: the picture's size tells which
-    rim = 10 if marks else 0                                  # room for the box around an object at the edge
     wire = [(y - 3, x - 3, y + 3, x + 3) for j in joints for x, y in zip(j[0::8], j[1::8])]
-    with Image.open(to) as im:
-        span = lambda rs, k: max(r[k + 2] for r in rs) - min(r[k] for r in rs)
-        base = min((drawn + wire, drawn + wire + unseen), key=lambda rs: abs(span(rs, 0) - im.height) + abs(span(rs, 1) - im.width))
-        top, left = min(r[0] for r in base) - rim, min(r[1] for r in base) - rim
-        im = ImageOps.expand(im.convert("RGB"), rim, "white")
-        _sketch(im, [(u, found[u][0][1] - left - 6, found[u][0][0] - top - 6, found[u][0][3] - left + 5, found[u][0][2] - top + 5)
-                     for u in marks if u in found])
-        # around a structure a little, around a small object enough to see what it is wired to
-        edges = [(box, 12 if structure else 90) for u, (box, structure) in found.items() if u in uids]
-        crop = (max(0, min(b[1] - e for b, e in edges) - left), max(0, min(b[0] - e for b, e in edges) - top),
-                min(im.width, max(b[3] + e for b, e in edges) - left), min(im.height, max(b[2] + e for b, e in edges) - top)) if edges else None
-        if crop and crop[0] < crop[2] and crop[1] < crop[3]:
-            # an object that the edge would cut a little off comes in whole
-            box = (crop[1] + top, crop[0] + left, crop[3] + top, crop[2] + left)
-            cut = [r for r in drawn if lvdiagram.hits(r, box) and max(box[0] - r[0], box[1] - r[1], r[2] - box[2], r[3] - box[3]) <= 48]
-            crop = (max(0, min([crop[0]] + [r[1] - left - 6 for r in cut])), max(0, min([crop[1]] + [r[0] - top - 6 for r in cut])),
-                    min(im.width, max([crop[2]] + [r[3] - left + 6 for r in cut])), min(im.height, max([crop[3]] + [r[2] - top + 6 for r in cut])))
-        if crop and (crop[0] >= crop[2] or crop[1] >= crop[3]):
-            notes.append("the piece was not found in the picture, this is the whole diagram")
-        elif crop:
-            im = im.crop(crop)
-            marks = [u for u in marks if u in found and lvdiagram.hits(found[u][0], (crop[1] + top, crop[0] + left, crop[3] + top, crop[2] + left))]
-        im.save(to)
-        size = im.size
-    if hidden:
-        notes.append(f"not in this picture, they lie in another frame of a structure: {', '.join('#' + u for u in hidden)}. Take a picture of each: lv see {vi.name} --under UID --mark UID")
+    span = lambda rs, k: max(r[k + 2] for r in rs) - min(r[k] for r in rs)
+    base = min((drawn + wire, drawn + wire + unseen), key=lambda rs: abs(span(rs, 0) - im.height) + abs(span(rs, 1) - im.width))
+    rim = 10 if marks else 0                                  # room for the box around an object at the edge
+    top, left = min(r[0] for r in base) - rim, min(r[1] for r in base) - rim
+    im = ImageOps.expand(im, rim, "white")
+    _sketch(im, [(u, found[u][0][1] - left - 6, found[u][0][0] - top - 6, found[u][0][3] - left + 5, found[u][0][2] - top + 5)
+                 for u in marks if u in found], color)
+    return Photo(im, top, left, found, drawn, notes)
+
+
+def piece(vi: Path, uids: list[str], marks: list[str], to: Path) -> tuple[str | None, list[str]]:
+    """Picture the piece of the diagram that holds `uids`, all of it when there are none, into `to`, with a red box around
+    each of `marks`: (its size and what is marked, notes). None instead of the first when nothing can be shown."""
+    with Session() as lv:
+        shot = photo(lv, vi, uids, marks)
+    notes, found, im = shot.notes, shot.found, shot.im
+    if not found:
+        return None, notes
+    if box := shot.around(uids):
+        im = shot.cut(box)
+        marks = [u for u in marks if u in found and lvdiagram.hits(found[u][0], box)]
+    elif any(u in found for u in uids):
+        notes.append("the piece was not found in the picture, this is the whole diagram")
+    to.parent.mkdir(parents=True, exist_ok=True)
+    im.save(to)
     shown = [u for u in marks if u in found]
-    if shown and max(size) > 1400:
-        notes.append(f"the picture is {size[0]}x{size[1]} px and the marked objects are small in it. For a close look take one picture per object: lv see {vi.name} --under UID --mark UID")
-    return f"({size[0]}x{size[1]} px" + (f", red box around {', '.join('#' + u for u in shown)})" if shown else ")"), notes
+    if shown and max(im.size) > 1400:
+        notes.append(f"the picture is {im.width}x{im.height} px and the marked objects are small in it. For a close look take one picture per object: lv see {vi.name} --under UID --mark UID")
+    return f"({im.width}x{im.height} px" + (f", red box around {', '.join('#' + u for u in shown)})" if shown else ")"), notes
 
 
 def _show(vi, uids):
@@ -75,8 +118,9 @@ def _show(vi, uids):
         found, hidden, front, unprinted = {}, [], {}, []
         for uid in uids:
             e = heap.full.get(str(s.terminal.get(str(uid), uid)))
-            while e is not None and e.get("class") != "diag" and e.find("bounds") is None:
-                e = up.get(e)                                 # a tunnel, a shift register: the structure it belongs to
+            # a tunnel, a shift register: the structure it belongs to. The sRN holds those of a frame and has no place
+            while e is not None and e.get("class") != "diag" and (e.find("bounds") is None or e.get("class") == "sRN"):
+                e = up.get(e)
             if e is None or e.get("class") == "diag" and int(e.get("uid")) == s.diagram:
                 raise ValueError(f"no element {uid} on the diagram. Take the uid from lv read.")
             target, at, turn = e, e, {}
@@ -158,7 +202,7 @@ def _drawn(heap, root):
     return out, unseen
 
 
-def _sketch(im, boxes, color=(224, 49, 49), big=4):
+def _sketch(im, boxes, color, big=4):
     """Draw a box around each of `boxes` (a name, left, top, right, bottom) as Excalidraw draws one by hand: each side
     is two strokes that bow a little and miss the corners a little (the line of rough.js). The name decides the
     strokes, so the same picture comes out each time. Drawn `big` times the size and scaled down, for smooth lines."""

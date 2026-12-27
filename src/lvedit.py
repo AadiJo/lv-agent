@@ -290,7 +290,7 @@ def _numbered(text: Full) -> Full:
     return Full(re.sub(r"<FreeLabel\b(?![^>]*\buid=)", lambda m: f'<FreeLabel uid="{next(count)}"', text))
 
 
-def _comments(text: Full) -> tuple[Full, list[ET.Element]]:
+def comments_of(text: Full) -> tuple[Full, list[ET.Element]]:
     """(the document without its comments, the comments). Each comment has its uid_parent."""
     root = lvtext.parse(text)
     found = [(p, e) for p in root.iter() for e in p.findall("FreeLabel")]
@@ -302,7 +302,7 @@ def _comments(text: Full) -> tuple[Full, list[ET.Element]]:
 def _only_comments(old: Full, new: Full):
     """(constants with a new value, comments added, comments with new words, uids of comments removed) when the edit
     is nothing but that. None otherwise, and for a comment with an arrow that comes, goes or moves."""
-    (a, was), (b, now) = _comments(old), _comments(new)
+    (a, was), (b, now) = comments_of(old), comments_of(new)
     constants = _only_constants(a, b)
     edit = None if constants is None else _comment_edit(was, now)
     return None if constants is None or edit is None else (constants, *edit)
@@ -471,7 +471,7 @@ def _patch_comments(lv, vi, added, reworded, removed, out):
             data = f.packed()
         except CannotRepack:
             return None
-    got = {e.get("uid"): e.get("comment") for e in _comments(lvfile.read(vi, data))[1]}
+    got = {e.get("uid"): e.get("comment") for e in comments_of(lvfile.read(vi, data))[1]}
     if any(got.get(u) != c for u, c in want.items()):
         return None
     out.write_bytes(data)
@@ -548,7 +548,7 @@ def _grafted(lv: Session, r: Replacement, old: Full, asked: Full, new: Full, wis
             for k in ("near", "below", "about"):
                 if c.get(k) in uid:
                     c.set(k, uid[c.get(k)])
-        edit = _comment_edit(_comments(lvfile.read(r.draft))[1], _comments(lvtext.spell(target))[1])
+        edit = _comment_edit(comments_of(lvfile.read(r.draft))[1], comments_of(lvtext.spell(target))[1])
         if edit is None:
             raise Fail("the comments")
         did += done
@@ -560,7 +560,7 @@ def _grafted(lv: Session, r: Replacement, old: Full, asked: Full, new: Full, wis
             did, notes = [*did, said[0]], notes + said[1]
         if not did:
             return "no change", []
-        code = lambda t: _comments(t)[0]
+        code = lambda t: comments_of(t)[0]
         bad = [c for c in lvmerge.changes(code(text), code(lvfile.read(r.draft))) if re.match(LOST + r"|\+ (?!<)|~ .*: lies in |~ the VI: ", c)]
         # a rebuild says what is wrong with the text, if that is what breaks it, and it makes room in a structure
         bad += _outside(r.draft, r.vi)[0] or [e for e in lv.errors(r.draft) or [] if e not in (lv.errors(r.vi) or [])]

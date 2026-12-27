@@ -308,13 +308,28 @@ def library() -> list[str]:
     return vis
 
 
-def pane(path: str) -> str:
-    """A subVI's terminals as the Call element that uses it."""
+def on_disk(path: str) -> Path:
+    """A file that holds the VI: itself, or a copy of it out of its .llb."""
     import resolve
     if (real := path if os.path.exists(path) else resolve.materialize(path)) is None:
         raise Fail(f"{path} does not exist")
-    real = Path(real)
-    doc = lvtext.parse(lvfile.read(real))
+    return Path(real)
+
+
+def named(name: str, near: Path) -> Path:
+    """The VI that somebody means by a path, seen from the folder `near`, or by a name alone: one of the project around
+    that folder, else one of LabVIEW's libraries."""
+    if (at := near / name).is_file():
+        return at
+    same = lambda f: os.path.basename(f).lower() == name.lower()
+    if hit := next(filter(same, files_in(root(near), ".vi", ".vim")), None) or next(filter(same, library()), None):
+        return on_disk(str(hit))
+    raise Fail(f"no VI {name} in the project or in LabVIEW's libraries. lv find NAME looks for one.")
+
+
+def pane(path: str) -> str:
+    """A subVI's terminals as the Call element that uses it."""
+    doc = lvtext.parse(lvfile.read(on_disk(path)))
     on = lambda tag: [e for e in doc.iter(tag) if e.get("conIdx")]
     one = lambda e: f"{e.get('_name')} ({(e.get('type') or '')[:70]}{', required' if e.get('connection') == 'required' else ''})"
     return f"    in:  {'; '.join(map(one, on('Control'))) or '-'}\n    out: {'; '.join(map(one, on('Indicator'))) or '-'}"

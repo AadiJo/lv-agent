@@ -90,13 +90,14 @@ def read_type(ctl: Path) -> str:
     return kind
 
 
-def compose(text: Full, vi: Path, keep=None) -> tuple[str, list[str]]:
+def compose(text: Full, vi: Path, keep=None, icon: Path | None = None) -> tuple[str, list[str]]:
     """Build the VI from its text. `keep` is the lvkeep.Keep that puts an old layout back, see lvkeep.compose.
+    `icon` is a 32x32 picture for a VI that is new.
     Returns (how it was laid out, what the composer had to leave out). Raises Unsupported when the text is at fault."""
     import aixml2vi
     try:
         with lvheap.in_memory(), contextlib.redirect_stderr(io.StringIO()):
-            report = aixml2vi.build(text.encode("utf8"), str(vi), keep=keep, reserved=frozenset(int(u) for u in re.findall(r'\buid="(\d+)"', text)))
+            report = aixml2vi.build(text.encode("utf8"), str(vi), keep=keep, icon=icon and str(icon), reserved=frozenset(int(u) for u in re.findall(r'\buid="(\d+)"', text)))
     except aixml2vi.Unsupported as e:
         raise Unsupported(f"cannot compose: UNSUPPORTED: {e}") from None
     except Exception as e:
@@ -130,6 +131,17 @@ def beside(vi: Path, what: str) -> Path:
     return vi.with_name(f"{vi.stem}.lv-{what}.vi")
 
 
+def unused(vi: Path, what: str) -> Path:
+    """A name as beside() gives, that no file has: whatever lies there is not ours to replace or delete. Nor has one a
+    name that starts with it, as the working copies of that copy will."""
+    there = [f.name.lower() for f in vi.parent.iterdir()] if vi.parent.is_dir() else []
+    n, to = 1, beside(vi, what)
+    while any(f.startswith(f"{to.stem}.".lower()) for f in there):
+        n += 1
+        to = beside(vi, f"{what}-{n}")
+    return to
+
+
 def is_working_copy(f: Path) -> bool:
     """Is this one of our own files, that a search through the user's code passes over?"""
     return ".lv-" in f.name
@@ -138,7 +150,7 @@ def is_working_copy(f: Path) -> bool:
 @contextlib.contextmanager
 def working_copy(vi: Path, what: str) -> Iterator[Path]:
     """A copy of the VI to load in LabVIEW or to change, gone at the end. Session.release() first, if LabVIEW had it."""
-    to = beside(vi, what)
+    to = unused(vi, what)
     try:
         shutil.copyfile(vi, to)
         new_size(to)
