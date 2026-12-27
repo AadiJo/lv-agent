@@ -17,6 +17,7 @@ A <Change> says what one part of the proposal is for. The page shows the objects
 """
 import contextlib
 import io
+import itertools
 import os
 import re
 import shutil
@@ -46,6 +47,7 @@ IN, OUT = (0, 5, 7, 9, 1, 2, 3), (4, 6, 8, 10, 14, 13, 12)
 WHOLE = 1400, 800                                             # a diagram up to this size is shown whole, in px
 RENUMBERED = re.compile(r" (\S+) is #(\d+) on the diagram$")   # a note of lv write
 ADDED = re.compile(r"\bcomment #(\d+) added")                 # what lv write did, in the order of the text
+NUMBER = re.compile(r"[1-9][0-9]*")
 ERROR = {"error in": 11, "error out": 15}
 BORDER = ("Tunnel", "ShiftReg", "Left", "Right", *lvmerge.FRAME)
 
@@ -67,7 +69,7 @@ class Reason(NamedTuple):
 class Ready(NamedTuple):
     """A text that lv can write."""
     text: Compact
-    names: dict[str, str]                                     # name of a file of ours -> the name the user gave it
+    names: dict[str, str]                                     # name of a file or uid of ours -> what the user calls it
     stands: list[lvpage.Stand]
     reasons: list[Reason]
 
@@ -99,7 +101,7 @@ def mock(text: Compact, vi: Path, to: Path) -> Mock:
                     _save(im, to)
                     made = Mock(to, None, None, [])
                 return made._replace(notes=[_said(n, ready.names) for n in notes + made.notes])
-            except Fail as e:
+            except (Fail, ValueError) as e:                   # the latter is what is wrong with a wire of the text
                 raise Fail(_said(str(e), ready.names)) from None
         finally:
             lv.release()
@@ -109,7 +111,7 @@ def mock(text: Compact, vi: Path, to: Path) -> Mock:
 def _said(text: str, names: dict[str, str]) -> str:
     """A message with the names that the user knows."""
     for ours, theirs in names.items():
-        text = text.replace(ours, theirs)
+        text = re.sub(rf"(?<!\w){re.escape(ours)}(?!\w)", lambda _: theirs, text)
     return text
 
 
@@ -291,6 +293,8 @@ def _ready(text: Compact, vi: Path, trial: Path) -> Iterator[Ready]:
         raise Fail("a <Change> needs a title and the uids of what it changes")
     for e in root.findall("Change"):
         root.remove(e)
+    ours = _numbered(root, vi)
+    reasons = [r._replace(uids=[ours.get(u, u) for u in r.uids]) for r in reasons]
     made: dict[str, Path] = {}
     panes: dict[str, dict[tuple[str, str], str]] = {}         # name -> its terminals
     stands = []
@@ -315,11 +319,37 @@ def _ready(text: Compact, vi: Path, trial: Path) -> Iterator[Ready]:
                     except Fail as why:
                         raise Fail(f"placeholder {name}: {why}") from None
                 _call(e, made[name])
-        yield Ready(Compact(lvedit.numbered(Full(ET.tostring(root, encoding="unicode")))),
-                    {trial.name: vi.name, **{f.name: n for n, f in made.items()}}, stands, reasons)
+        yield Ready(Compact(ET.tostring(root, encoding="unicode")),
+                    {trial.name: vi.name, **{f.name: n for n, f in made.items()}, **{n: u for u, n in ours.items()}}, stands, reasons)
     finally:
         for f in made.values():
             drop(f)
+
+
+def _numbered(root: ET.Element, vi: Path) -> dict[str, str]:
+    """Give each new comment, and each element whose uid is a name, a number that neither the text nor the VI has: lv
+    write would pick one itself, and it could be that of a comment that goes. Returns {uid in the text: the new one}."""
+    old = lvmerge.Doc(lvfile.read(vi)).el if vi.exists() else {}
+    comments = {u for u, e in old.items() if e.tag == "FreeLabel"}
+    code = {u for e in root.iter() if e.tag != "FreeLabel" and (u := e.get("uid"))}
+    # LabVIEW numbers on from the last one: some way past that, no message can mean both
+    free = itertools.count(max((int(u) for u in {*old, *code, *(e.get("uid", "") for e in root.iter())} if NUMBER.fullmatch(u)), default=0) + 5000)
+    ours = {u: str(next(free)) for u in sorted(code) if not NUMBER.fullmatch(u)}
+    lvmerge.rename(root, [], ours)
+    for e in root.iter():
+        for k in ("in", "near", "below", "about"):            # these are of the short form, which rename does not know
+            if e.get(k):
+                u, dot, output = e.attrib[k].partition(".")
+                e.set(k, ours.get(u, u) + dot + output)
+    named = code | comments
+    for e in root.iter("FreeLabel"):
+        if (u := e.get("uid")) in comments:
+            comments.remove(u)                                # a second one with this uid is new
+            continue
+        e.set("uid", n := str(next(free)))
+        if u and u not in named:
+            ours.setdefault(u, n)
+    return ours
 
 
 def _pane(name: str, e: ET.Element, types: list[ET.Element]) -> dict[tuple[str, str], str]:

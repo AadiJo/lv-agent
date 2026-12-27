@@ -30,7 +30,7 @@ def write(lv: Session | None, text: Compact, v: Path, relayout: bool = False) ->
         have = set(re.findall(r'\buid="(\d+)"', old))
         # near= and below= stay on the comments for now: those can go in without a rebuild
         asked, wishes, there = _wishes(lvtext.from_compact(text, v), have)
-        new, more, _ = _wishes(numbered(asked), have, comments=True)
+        new, more, _ = _wishes(_numbered(asked), have, comments=True)
         if pushy := [u for u, w in more.items() if w[2]]:
             raise Fail(f'push= on comment {pushy[0]}: push is for code. A comment goes to a free spot beside its near=.')
         wishes |= more
@@ -283,7 +283,7 @@ def _wishes(text: Full, have, comments=False):
     return Full(TAG.sub(tag, text)), found, there
 
 
-def numbered(text: Full) -> Full:
+def _numbered(text: Full) -> Full:
     """Give each comment without a uid one that is free: the checks after a rebuild find an object by its uid."""
     top = max([int(u) for u in re.findall(r'\buid="(\d+)"', text)] + [0])
     count = iter(range(top + 1, top + 1 + text.count("<FreeLabel")))
