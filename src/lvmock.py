@@ -45,6 +45,7 @@ if TYPE_CHECKING:
 IN, OUT = (0, 5, 7, 9, 1, 2, 3), (4, 6, 8, 10, 14, 13, 12)
 WHOLE = 1400, 800                                             # a diagram up to this size is shown whole, in px
 RENUMBERED = re.compile(r" (\S+) is #(\d+) on the diagram$")   # a note of lv write
+ADDED = re.compile(r"\bcomment #(\d+) added")                 # what lv write did, in the order of the text
 ERROR = {"error in": 11, "error out": 15}
 BORDER = ("Tunnel", "ShiftReg", "Left", "Right", *lvmerge.FRAME)
 
@@ -87,6 +88,7 @@ def mock(text: Compact, vi: Path, to: Path) -> Mock:
                 # LabVIEW numbers new objects as they come. That is for us alone, the file goes away
                 moved = {m[1]: m[2] for n in notes if (m := RENUMBERED.search(n))}
                 notes = [n for n in notes if not RENUMBERED.search(n)]
+                moved |= _comments(ready.text, trial, vi, ADDED.findall(said))
                 if "STILL BROKEN" in said:
                     notes.append("LabVIEW calls the VI broken, with and without the proposal: lv check lists why")
                 if vi.exists():
@@ -116,28 +118,31 @@ def _said(text: str, names: dict[str, str]) -> str:
 def _pair(lv: Session, vi: Path, trial: Path, ready: Ready, moved: dict[str, str], after: Path) -> Mock:
     """`moved`: {uid in the text: uid in `trial`} where lv write says that they differ."""
     old, new, asked = lvfile.read(vi), lvfile.read(trial), lvtext.from_compact(ready.text, trial)
-    in_old, in_new, kept = _same(asked, old), _same(asked, new, moved), _same(old, new)
+    text, was, drawn = lvmerge.Doc(asked), lvmerge.Doc(old), lvmerge.Doc(new)
+    # comments go by their uids alone: two can have the same words, and lvmerge would take one for the other
+    (asked, wanted), (old, had), (new, _) = map(lvedit.comments_of, (asked, old, new))
+    noted = {u: n for e in wanted if (u := e.attrib["uid"]) and (n := moved.get(u, u)) in drawn.el}
+    left = {e.attrib["uid"]: e for e in had}
+    in_old, in_new, kept, back = _same(asked, old), _same(asked, new, moved), _same(old, new), _same(new, old)
+    in_old |= {u: u for u in noted if u in left}
+    in_new |= noted
+    kept |= {u: n for u, n in noted.items() if u in left}
+    back |= {n: u for u, n in noted.items() if u in left}
+    says = lambda doc, u: (doc.el[u].get("comment"), doc.el[u].get("about"))
+    where = lambda u: text.up[u].get("uid")
+    alike = {u for u in noted if u in left and says(text, u) == says(was, u) and in_old.get(where(u), where(u)) == was.up[u].get("uid")}
+
     # what the text changes, objects before the borders of structures
-    text, was = lvmerge.Doc(asked), lvmerge.Doc(old)
     touched = [(u, text) for u in lvmerge.changed(old, asked)[0]] + [(u, was) for u in lvmerge.changed(asked, old)[0]]
     touched.sort(key=lambda t: t[1].el[t[0]].tag in BORDER)
-    fresh = _changed(old, new, {in_new[u] for u, doc in touched if doc is text and u in in_new})
-    stale = _changed(new, old, {u for u, doc in touched if doc is was})
+    fresh = _changed(old, new, {in_new[u] for u, doc in touched if doc is text and u in in_new},
+                     {n: drawn.up[n].get("uid") for u, n in noted.items() if u not in alike})
+    stale = _changed(new, old, {u for u, doc in touched if doc is was}, {u: was.up[u].get("uid") for u in left if u not in alike})
     if not fresh and not stale:
         raise Fail("the diagram of the proposal is the same as the one that is there: nothing to show")
     for r in ready.reasons:
         if lost := [u for u in r.uids if u not in text.el and u not in was.el]:
             raise Fail(f'<Change title="{r.title}">: no element {lost[0]} in the text or in the VI')
-
-    # a comment lies where its near= is, not where the text has it: known by its words then
-    drawn, taken = lvmerge.Doc(new), set(in_new.values())
-    for u, e in text.el.items():
-        if e.tag == "FreeLabel" and u not in in_new:
-            for n, c in drawn.el.items():
-                if c.tag == "FreeLabel" and n not in taken and c.get("comment") == e.get("comment"):
-                    in_new[u] = n
-                    taken.add(n)
-                    break
 
     here = {u: u for u in was.el}
     names = lambda r, to, to_was: [n for u in r.uids if (n := to.get(u) or to_was.get(u))]
@@ -145,7 +150,7 @@ def _pair(lv: Session, vi: Path, trial: Path, ready: Ready, moved: dict[str, str
     # both pictures show the frames that the boxes of either are in, then those of what has no box
     seen = [*((u, drawn) for u in fresh), *((u, was) for u in stale), *touched]
     homes = lambda to, to_was, to_new: [h for u, doc in seen if (h := _home(doc, u, to if doc is text else to_was if doc is was else to_new))]
-    then = lvsee.photo(lv, vi, homes(in_old, here, _same(new, old)) + [u for _, uids, _ in about for u in uids], stale, lvsee.RED)
+    then = lvsee.photo(lv, vi, homes(in_old, here, back) + [u for _, uids, _ in about for u in uids], stale, lvsee.RED)
     now = lvsee.photo(lv, trial, homes(in_new, kept, {u: u for u in drawn.el}) + [u for _, _, uids in about for u in uids], fresh, lvsee.GREEN)
     notes = [n for n in dict.fromkeys(now.notes + then.notes) if not n.startswith("not in this picture")]
     if len(notes) < len(set(now.notes + then.notes)):
@@ -185,6 +190,14 @@ def _union(boxes: list[lvsee.Box]) -> lvsee.Box:
     return min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
 
 
+def _comments(text: Compact, trial: Path, vi: Path, added: list[str]) -> dict[str, str]:
+    """{uid of a new comment in the text: its uid in `trial`}. `added` are those that lv write put on the diagram as it
+    lay, in the order of the text. A rebuild leaves a comment its uid."""
+    there = {e.get("uid") for e in lvedit.comments_of(lvfile.read(vi))[1]} if vi.exists() else set()
+    new = [u for e in lvedit.comments_of(lvtext.from_compact(text, trial))[1] if (u := e.attrib["uid"]) not in there]
+    return dict(zip(new, added, strict=True)) if added else {}
+
+
 def _same(of: Full, to: Full, moved: dict[str, str] | None = None) -> dict[str, str]:
     """{uid in `of`: the uid of the same object in `to`}, for all that both have. `moved` is what is known of it."""
     theirs, ours = lvmerge.Doc(to), lvmerge.Doc(of)
@@ -194,28 +207,27 @@ def _same(of: Full, to: Full, moved: dict[str, str] | None = None) -> dict[str, 
     return {u: both[n] for u, n in now.items() if n in both}
 
 
-def _changed(old: Full, new: Full, asked: set[str]) -> list[str]:
+def _changed(old: Full, new: Full, asked: set[str], comments: dict[str, str]) -> list[str]:
     """The uids in `new` to draw a box around: what is new or different there. A rebuild of the diagram changes a little
     on objects that nobody touched, so what is only different counts when it is one of `asked`. One box says enough about
     a new structure and all that is in it. A structure gets one for its border, a tunnel or a frame, when no other box
-    tells why that is different: none for a tunnel that is new, or wired to an object that is."""
+    tells why that is different: none for a tunnel that is new, or wired to an object that is. `comments`: {uid: what it lies
+    in} of the comments that changed, which the texts are without."""
     uids, _ = lvmerge.changed(old, new)
     doc, had = lvmerge.Doc(new), lvmerge.Doc(old)
     lvmerge.align(doc, had)
     added = {u for u in uids if u not in had.el}
 
     def inside_new(u: str) -> bool:
-        while (up := doc.up.get(u)) is not None:
-            if (u := up.get("uid")) in added:
-                return True
-        return False
+        return (up := doc.up.get(u)) is not None and (up.get("uid") in added or inside_new(up.get("uid")))
     told = [u for u in uids if (u in added or u in asked) and not inside_new(u)]
     objects = {u for u in told if doc.el[u].tag not in BORDER}
 
     def explained(u: str) -> bool:
         ends = {wire.partition(".")[0] for d in (doc, had) for _, wire in lvmerge.reads(d.el[u])}
         return any(e in objects or e not in doc.el or e not in had.el for e in ends)
-    return [u for u in told if u in objects or u not in added and not explained(u)] or told
+    boxed = [u for u in told if u in objects or u not in added and not explained(u)]
+    return boxed + [u for u, at in comments.items() if at not in added and not inside_new(at)] or told
 
 
 def _home(doc: lvmerge.Doc, uid: str, there: dict[str, str]) -> str | None:
@@ -240,9 +252,9 @@ def _check(to: Path, vi: Path) -> None:
     """Raise Fail when the pictures would take the place of a file that is not from here."""
     if to.suffix.lower() != ".png":
         raise Fail(f"{to.name}: the picture is a .png")
-    for f in _companions(to) if vi.exists() else ():
+    for f in (to, *_companions(to)) if vi.exists() else (to,):
         if f.exists() and not (f.is_file() and lvpage.MARK.encode() in f.read_bytes()[:4096]):
-            raise Fail(f"{f} is there and not from lv mock. Give the picture another name with -o: its page and the picture of before go beside it")
+            raise Fail(f"{f} is there and not from lv mock. Give the picture another name with -o. Its page and the picture of before go beside it")
 
 
 def _save(im: "Image.Image", to: Path) -> None:
