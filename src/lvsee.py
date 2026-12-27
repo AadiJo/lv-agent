@@ -61,6 +61,8 @@ def photo(lv: Session, vi: Path, uids: Collection[str], marks: Collection[str], 
         found, hidden, drawn, unseen, wires, unprinted = _show(copy, list(dict.fromkeys([*uids, *marks])))
         if unprinted:
             notes.append(f"LabVIEW leaves these comments out of a printed picture: {', '.join('#' + u for u in unprinted)}. lv read shows their words.")
+        if not drawn and not wires:
+            return Photo(Image.new("RGB", (0, 0)), 0, 0, found, drawn, notes)     # LabVIEW prints nothing for an empty diagram
         if hidden:
             notes.append(f"not in this picture, they lie in another frame of a structure: {', '.join('#' + u for u in hidden)}. Take a picture of each: lv see {vi.name} --under UID --mark UID")
         lv.see(copy, diagram=Path(tmp, "d.png"))

@@ -131,6 +131,15 @@ def beside(vi: Path, what: str) -> Path:
     return vi.with_name(f"{vi.stem}.lv-{what}.vi")
 
 
+def unused(vi: Path, what: str) -> Path:
+    """A name as beside() gives, that no file has: whatever lies there is not ours to replace or delete."""
+    n, to = 1, beside(vi, what)
+    while to.exists():
+        n += 1
+        to = beside(vi, f"{what}-{n}")
+    return to
+
+
 def is_working_copy(f: Path) -> bool:
     """Is this one of our own files, that a search through the user's code passes over?"""
     return ".lv-" in f.name
@@ -139,7 +148,7 @@ def is_working_copy(f: Path) -> bool:
 @contextlib.contextmanager
 def working_copy(vi: Path, what: str) -> Iterator[Path]:
     """A copy of the VI to load in LabVIEW or to change, gone at the end. Session.release() first, if LabVIEW had it."""
-    to = beside(vi, what)
+    to = unused(vi, what)
     try:
         shutil.copyfile(vi, to)
         new_size(to)

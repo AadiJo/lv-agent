@@ -16,6 +16,8 @@ A <Change> says what one part of the proposal is for. The page shows the objects
     <Change title="Skip old poses" uids="13,20">A pose that is 200 ms old pulls the robot back.</Change>
 """
 import contextlib
+import io
+import os
 import re
 import shutil
 import tempfile
@@ -32,7 +34,7 @@ import lvproject
 import lvsee
 import lvskip
 import lvtext
-from lvfile import Fail, beside, drop
+from lvfile import Fail, drop, unused
 from lvsession import Session
 from lvtext import Compact, Full
 
@@ -42,8 +44,9 @@ if TYPE_CHECKING:
 # conIdx of the 16-terminal pane that a new VI gets, from the first terminal on: the side, then the top or bottom edge
 IN, OUT = (0, 5, 7, 9, 1, 2, 3), (4, 6, 8, 10, 14, 13, 12)
 WHOLE = 1400, 800                                             # a diagram up to this size is shown whole, in px
-RENUMBERED = re.compile(r" (\d+) is #(\d+) on the diagram$")   # a note of lv write
+RENUMBERED = re.compile(r" (\S+) is #(\d+) on the diagram$")   # a note of lv write
 ERROR = {"error in": 11, "error out": 15}
+BORDER = ("Tunnel", "ShiftReg", "Left", "Right", *lvmerge.FRAME)
 
 
 class Mock(NamedTuple):
@@ -72,11 +75,12 @@ def mock(text: Compact, vi: Path, to: Path) -> Mock:
     """Picture the VI `vi` as `text` says it should be, in `to`. When there is such a VI already both pictures show the
     same piece of the diagram, pixel for pixel, with red boxes around what goes or changes and green ones around what is
     new, and an .html beside them shows both. Raises Fail when LabVIEW does not accept the proposal."""
-    trial = beside(vi, "mock")
+    _check(to, vi)
     to.parent.mkdir(parents=True, exist_ok=True)
-    with Session() as lv, _ready(text, vi) as ready:
+    with Session() as lv, _ready(text, vi, trial := unused(vi, "mock")) as ready:
         try:
-            if vi.exists():
+            # LabVIEW prints nothing of code that went into an empty VI: that proposal is built as a new one
+            if vi.exists() and len(lvmerge.Doc(lvfile.read(vi)).el) > 1:
                 shutil.copyfile(vi, trial)
             try:
                 said, notes = lvedit.write(lv, ready.text, trial)
@@ -88,7 +92,9 @@ def mock(text: Compact, vi: Path, to: Path) -> Mock:
                 if vi.exists():
                     made = _pair(lv, vi, trial, ready, moved, to)
                 else:
-                    lvsee.photo(lv, trial, [], []).im.save(to)
+                    if not (im := lvsee.photo(lv, trial, [], []).im).width:
+                        raise Fail("the diagram of the proposal is empty: nothing to show")
+                    _save(im, to)
                     made = Mock(to, None, None, [])
                 return made._replace(notes=[_said(n, ready.names) for n in notes + made.notes])
             except Fail as e:
@@ -108,48 +114,58 @@ def _said(text: str, names: dict[str, str]) -> str:
 # ---- before and after ------------------------------------------------------------------------------------------------
 
 def _pair(lv: Session, vi: Path, trial: Path, ready: Ready, moved: dict[str, str], after: Path) -> Mock:
-    """`moved`: {uid in the text: uid in `trial`} where they differ."""
-    old, new = lvfile.read(vi), lvfile.read(trial)
-    asked = lvtext.from_compact(ready.text, trial)
-    fresh = _changed(old, new, {moved.get(u, u) for u in lvmerge.changed(old, asked)[0]})
-    stale = _changed(new, old, set(lvmerge.changed(asked, old)[0]))
+    """`moved`: {uid in the text: uid in `trial`} where lv write says that they differ."""
+    old, new, asked = lvfile.read(vi), lvfile.read(trial), lvtext.from_compact(ready.text, trial)
+    in_old, in_new, kept = _same(asked, old), _same(asked, new, moved), _same(old, new)
+    # what the text changes, objects before the borders of structures: the frame of the first one is on show
+    text, was = lvmerge.Doc(asked), lvmerge.Doc(old)
+    touched = [(u, text) for u in lvmerge.changed(old, asked)[0]] + [(u, was) for u in lvmerge.changed(asked, old)[0]]
+    touched.sort(key=lambda t: t[1].el[t[0]].tag in BORDER)
+    fresh = _changed(old, new, {in_new[u] for u, doc in touched if doc is text and u in in_new})
+    stale = _changed(new, old, {u for u, doc in touched if doc is was})
     if not fresh and not stale:
         raise Fail("the diagram of the proposal is the same as the one that is there: nothing to show")
-    known = set(re.findall(r'\buid="(\d+)"', old + ready.text))
     for r in ready.reasons:
-        if lost := [u for u in r.uids if u not in known]:
+        if lost := [u for u in r.uids if u not in text.el and u not in was.el]:
             raise Fail(f'<Change title="{r.title}">: no element {lost[0]} in the text or in the VI')
-    # both pictures show the same frames of each structure, those that the changes are in
-    then = lvsee.photo(lv, vi, _homes(new, old, fresh) + _homes(old, old, stale), stale, lvsee.RED)
-    now = lvsee.photo(lv, trial, _homes(new, new, fresh) + _homes(old, new, stale), fresh, lvsee.GREEN)
+
+    here = {u: u for u in was.el}
+    names = lambda r, to, to_was: [n for u in r.uids if (n := to.get(u) or to_was.get(u))]
+    about = [(r, names(r, in_old, here), names(r, in_new, kept)) for r in ready.reasons]
+    homes = lambda to, to_was: [h for u, doc in touched if (h := _home(doc, u, to if doc is text else to_was))]
+    then = lvsee.photo(lv, vi, homes(in_old, here) + [u for _, uids, _ in about for u in uids], stale, lvsee.RED)
+    now = lvsee.photo(lv, trial, homes(in_new, kept) + [u for _, _, uids in about for u in uids], fresh, lvsee.GREEN)
     notes = [n for n in dict.fromkeys(now.notes + then.notes) if not n.startswith("not in this picture")]
     if len(notes) < len(set(now.notes + then.notes)):
         notes.append("the proposal changes more than one frame of a structure and a picture shows only one of them. "
-                     "Mock the changes of each frame on their own")
+                     "Mock the changes of each frame on their own, or tell the user what the other frames change")
 
-    whole = _union([(p.top, p.left, p.top + p.im.height, p.left + p.im.width) for p in (then, now)])
+    boxes = [(r, [b for b in (then.around(olds), now.around(news)) if b]) for r, olds, news in about]
+    # the picture of an empty diagram has no size
+    drawn = [(p.top, p.left, p.top + p.im.height, p.left + p.im.width) for p in (then, now) if p.im.width]
+    if not drawn:
+        raise Fail("nothing that the proposal changes can be shown in a picture")
+    whole = _union(drawn)
     if whole[3] - whole[1] > WHOLE[0] or whole[2] - whole[0] > WHOLE[1]:
-        boxes = [b for b in (then.around(stale), now.around(fresh)) if b]
-        if not boxes:
+        near = [b for b in (then.around(stale), now.around(fresh), *(b for _, bs in boxes for b in bs)) if b]
+        if not near:
             raise Fail("nothing that the proposal changes can be shown in a picture")
-        whole = _union(boxes)
-    before = after.with_name(f"{after.stem}.before.png")
-    then.cut(whole).save(before)
-    now.cut(whole).save(after)
+        whole = _union(near)
+    before, page = _companions(after)
+    _save(then.cut(whole), before)
+    _save(now.cut(whole), after)
 
     changes = []
-    for r in ready.reasons:
-        near = [b for b in (then.around(r.uids), now.around([moved.get(u, u) for u in r.uids])) if b]
+    for r, near in boxes:
         if not near:
-            notes.append(f'<Change title="{r.title}"> is not on the page: name the uid of an object that is new or different')
+            notes.append(f'<Change title="{r.title}"> is not on the page: what it names lies in a frame that the pictures do not show, or LabVIEW does not print it')
             continue
         b = _union(near)
         top, left = max(b[0], whole[0]) - whole[0], max(b[1], whole[1]) - whole[1]
         bottom, right = min(b[2], whole[2]) - whole[0], min(b[3], whole[3]) - whole[1]
         changes.append(lvpage.Change(r.title, r.why, (top, left, bottom, right)))
-    page = after.with_suffix(".html")
     size = whole[3] - whole[1], whole[2] - whole[0]
-    page.write_text(lvpage.page(vi.name, before, after, size, changes, ready.stands), encoding="utf8")
+    _replace(page, lvpage.page(vi.name, before, after, size, changes, ready.stands).encode("utf8"))
     return Mock(after, before, page, notes)
 
 
@@ -157,10 +173,19 @@ def _union(boxes: list[lvsee.Box]) -> lvsee.Box:
     return min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
 
 
+def _same(of: Full, to: Full, moved: dict[str, str] | None = None) -> dict[str, str]:
+    """{uid in `of`: the uid of the same object in `to`}, for all that both have. `moved` is what is known of it."""
+    theirs, ours = lvmerge.Doc(to), lvmerge.Doc(of)
+    now = {u: (moved or {}).get(u, u) for u in ours.el}
+    ours.rename(now)
+    both = {was: u for u, was in lvmerge.align(theirs, ours).items() if u in theirs.el}
+    return {u: both[n] for u, n in now.items() if n in both}
+
+
 def _changed(old: Full, new: Full, asked: set[str]) -> list[str]:
     """The uids in `new` to draw a box around: what is new or different there. A rebuild of the diagram changes a little
-    on objects that nobody touched, so what is only different counts when it is one of `asked`. One box says enough about a new structure
-    and all that is in it, and none is needed around a loop because one of its tunnels is new."""
+    on objects that nobody touched, so what is only different counts when it is one of `asked`. One box says enough about
+    a new structure and all that is in it, and none is needed around a loop because one of its tunnels is new."""
     uids, _ = lvmerge.changed(old, new)
     doc, had = lvmerge.Doc(new), lvmerge.Doc(old)
     lvmerge.align(doc, had)
@@ -171,41 +196,73 @@ def _changed(old: Full, new: Full, asked: set[str]) -> list[str]:
             if (u := up.get("uid")) in added:
                 return True
         return False
-    told = [u for u in uids if (u in added or u in asked or lvmerge.moving(doc.el[u])) and not inside_new(u)]
-    objects = [u for u in told if doc.el[u].tag not in ("Tunnel", "ShiftReg", "Left", "Right", *lvmerge.FRAME)]
-    return objects or told
+    told = [u for u in uids if (u in added or u in asked) and not inside_new(u)]
+    return [u for u in told if doc.el[u].tag not in BORDER] or told
 
 
-def _homes(there: Full, here: Full, uids: list[str]) -> list[str]:
-    """The structures and frames of `here` in which the objects `uids` of `there` lie: their nearest ones that both have."""
-    theirs, ours = lvmerge.Doc(there), lvmerge.Doc(here)
-    now = lvmerge.align(theirs, ours)                         # the uid that both have now -> the one it has in `here`
-    own = {u: now.get(u, u) for u in ours.el}
-    homes = []
-    for u in uids:
-        while (up := theirs.up.get(u)) is not None and (u := up.get("uid")) not in ours.el:
-            pass
-        if u in own and u != "root" and up is not None:
-            homes.append(own[u])
-    return list(dict.fromkeys(homes))
+def _home(doc: lvmerge.Doc, uid: str, there: dict[str, str]) -> str | None:
+    """The frame or structure that a picture of another version has to show for this element of `doc`: the nearest one
+    around it which that version has, by its uid in `there`. A frame is its own. None at the top level."""
+    e = doc.el[uid] if doc.el[uid].tag in lvmerge.FRAME else doc.up[uid]
+    while e.tag != "VI":
+        if e.get("uid") in there and (e.tag in lvmerge.FRAME or not lvmerge.moving(e)):
+            return there[e.get("uid")]
+        e = doc.up[e.get("uid")]
+    return None
+
+
+# ---- the files -------------------------------------------------------------------------------------------------------
+
+def _companions(after: Path) -> tuple[Path, Path]:
+    """The picture of the VI as it is and the page, which go beside the picture that the user named."""
+    return after.with_name(f"{after.stem}.before.png"), after.with_suffix(".html")
+
+
+def _check(to: Path, vi: Path) -> None:
+    """Raise Fail when the pictures would take the place of a file that is not from here."""
+    if to.suffix.lower() != ".png":
+        raise Fail(f"{to.name}: the picture is a .png")
+    for f in _companions(to) if vi.exists() else ():
+        if f.exists() and not (f.is_file() and lvpage.MARK.encode() in f.read_bytes()[:4096]):
+            raise Fail(f"{f} is there and not from lv mock. Give the picture another name with -o: its page and the picture of before go beside it")
+
+
+def _save(im: "Image.Image", to: Path) -> None:
+    from PIL.PngImagePlugin import PngInfo
+    said, png = PngInfo(), io.BytesIO()
+    said.add_text("Software", lvpage.MARK)
+    im.save(png, "PNG", pnginfo=said)
+    _replace(to, png.getvalue())
+
+
+def _replace(to: Path, data: bytes) -> None:
+    """Put a new file there. Writing into the old one would change every file that is linked to it."""
+    with tempfile.NamedTemporaryFile(dir=to.parent, delete=False) as f:
+        f.write(data)
+    try:
+        os.replace(f.name, to)
+    except OSError:
+        os.unlink(f.name)
+        raise
 
 
 # ---- placeholders ----------------------------------------------------------------------------------------------------
 
 @contextlib.contextmanager
-def _ready(text: Compact, vi: Path) -> Iterator[Ready]:
-    """Make a VI for each <Placeholder> and have the text call them. The files carry names of our own, so none can take
-    the place of a VI of the user. They are gone at the end."""
+def _ready(text: Compact, vi: Path, trial: Path) -> Iterator[Ready]:
+    """Make a VI for each <Placeholder> and have the text, which is for the VI `trial`, call them. The files carry names
+    of our own, so none can take the place of a VI of the user. They are gone at the end."""
     root = lvtext.parse(Full(text))
-    root.set("_name", beside(vi, "mock").name)
+    root.set("_name", trial.name)
     types = root.findall("Type")
-    reasons = [Reason(e.get("title", ""), " ".join((e.text or "").split()), re.findall(r"\d+", e.get("uids", "")))
+    reasons = [Reason(e.get("title", ""), " ".join((e.text or "").split()), re.findall(r"[^\s,#]+", e.get("uids", "")))
                for e in root.findall("Change")]
     if any(not r.title or not r.uids for r in reasons):
         raise Fail("a <Change> needs a title and the uids of what it changes")
     for e in root.findall("Change"):
         root.remove(e)
     made: dict[str, Path] = {}
+    panes: dict[str, dict[tuple[str, str], str]] = {}         # name -> its terminals
     stands = []
     try:
         with tempfile.TemporaryDirectory() as tmp:
@@ -213,8 +270,11 @@ def _ready(text: Compact, vi: Path) -> Iterator[Ready]:
                 name = e.get("_name")
                 if not name or not e.get("uid"):
                     raise Fail("a <Placeholder> needs a _name and a uid")
-                if name not in made:                          # the same one twice: the first says what it looks like
-                    file = beside(vi, f"new{len(made) + 1}")
+                pane = _pane(name, e, types)
+                if pane != panes.setdefault(name, pane):
+                    raise Fail(f"placeholder {name} is there twice with different terminals: one VI has one connector pane")
+                if name not in made:
+                    file = unused(vi, f"new{len(made) + 1}")
                     made[name] = file
                     icon = Path(tmp, f"{len(made)}.png")
                     model = lvproject.named(e.attrib["icon"], vi.parent) if e.get("icon") else None
@@ -225,11 +285,22 @@ def _ready(text: Compact, vi: Path) -> Iterator[Ready]:
                     except Fail as why:
                         raise Fail(f"placeholder {name}: {why}") from None
                 _call(e, made[name])
-        yield Ready(Compact(ET.tostring(root, encoding="unicode")),
-                    {beside(vi, "mock").name: vi.name, **{f.name: n for n, f in made.items()}}, stands, reasons)
+        yield Ready(Compact(lvedit.numbered(Full(ET.tostring(root, encoding="unicode")))),
+                    {trial.name: vi.name, **{f.name: n for n, f in made.items()}}, stands, reasons)
     finally:
         for f in made.values():
             drop(f)
+
+
+def _pane(name: str, e: ET.Element, types: list[ET.Element]) -> dict[tuple[str, str], str]:
+    """The terminals of a placeholder: {(side, name): type}."""
+    long = {f"${t.get('id')}": (t.text or "").strip() for t in types}
+    pane = {}
+    for t in (t for t in e if t.tag in ("In", "Out")):
+        if not t.get("_name") or not t.get("type"):
+            raise Fail(f"placeholder {name}: each <{t.tag}> needs a _name and a type")
+        pane[t.tag, t.attrib["_name"]] = long.get(t.attrib["type"], t.attrib["type"])
+    return pane
 
 
 def _empty(name: str, file: Path, e: ET.Element, types: list[ET.Element]) -> Compact:
@@ -240,13 +311,13 @@ def _empty(name: str, file: Path, e: ET.Element, types: list[ET.Element]) -> Com
     for tag, kind, places in (("In", "Control", IN), ("Out", "Indicator", OUT)):
         free = iter(places)
         for t in e.findall(tag):
-            if not t.get("_name") or not t.get("type"):
-                raise Fail(f"placeholder {name}: each <{tag}> needs a _name and a type")
             at = ERROR.get(t.attrib["_name"]) or next(free, None)
             if at is None:
                 raise Fail(f"placeholder {name}: more than {len(places)} <{tag}>. Bundle some in a cluster.")
             uid += 1
             kept = {k: v for k, v in t.attrib.items() if k in ("_name", "type", "ctl")}
+            if tag == "Out":
+                kept["connection"] = "recommended"            # the proposal need not use every output
             ET.SubElement(vi, kind, kept, uid=str(uid), conIdx=str(at))
     return Compact(ET.tostring(vi, encoding="unicode"))
 
