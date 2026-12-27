@@ -19,6 +19,7 @@ description: Read, search, write, check, run, probe, lay out, picture, compare a
 | `lv see X.vi [--diagram] [-o F.png]` | picture of the panel or diagram, as LabVIEW draws it. Read the PNG | yes |
 | `lv see X.vi --under UID[,UID...] [--mark UID[,UID...]] [-o F.png]` | picture of the piece that holds these objects: a structure, one case or event frame even when it is hidden, a node and what is around it. `--mark` draws a red box by hand around each object named | yes |
 | `lv see X.vi --changed [--since REV] [-o F.png]` | picture of what your edit changed: the piece with everything that is new or different since the last commit, each in a red box | yes |
+| `lv mock F.xml [X.vi] [-o F.png]` | picture of code that is not there yet, LabVIEW draws it. When X.vi exists, the same piece before and after, and a page with a switch between them. X.vi is only read | yes |
 | `lv layout X.vi ["OP ..." ...] [-o F.png]` | where every object and wire is; with operations, move things and make room. The code stays the same | for operations |
 | `lv refresh X.vi\|DIR [--discard]`, `lv refresh --cache` | reload VIs in the open LabVIEW after git or another tool changed them; clear the compiled code | open |
 | `lv find TEXT...` | terminal names of a node, path and pane of a subVI. Never guess either | no |
@@ -73,6 +74,38 @@ Do not describe a diagram when you can show it. LabVIEW does not have to be open
 - **Look at each picture before you send it.** The change must be in it, and a person must find it in two seconds. If not, crop closer or mark it. Under each picture say what the red box is around.
 - Objects in different frames of one Case Structure cannot be in one picture. The tool names those it left out, take a picture of each.
 - LabVIEW leaves some old comments out of printed pictures, the ones with an arrow handle that a template brought. The tool says so. Quote their words from `lv read`.
+
+## Show a proposal
+
+When you suggest LabVIEW code, or the user asks how something could be better, show the VI with the change in it. Never draw a diagram in ASCII, Mermaid or pseudocode: `lv mock` has LabVIEW draw the real one, and nothing of the user's is changed.
+
+```sh
+lv read "X.vi" -o fix.xml        # then edit fix.xml to what you propose
+lv mock fix.xml "X.vi" -o fix.png    # fix.before.png, fix.png and the page fix.html
+```
+
+For a VI that does not exist yet, write its text and leave out `X.vi`, or name the path where it would be so that its subVIs are found.
+
+A subVI that is still to be written is a `Placeholder`. Other elements take its outputs as they do those of a `Call`:
+
+```xml
+<Placeholder _name="Check Freshness.vi" uid="9001" icon="Take Map Packet.vi">
+ <In _name="stamp" type="double" in="11"/>
+ <Out _name="fresh?" type="bool"/>
+</Placeholder>
+```
+
+Say what each part of the change is for. The page shows the objects it names close up, before beside after, with your words over them. Name what is new and what changed by the uids in your text, and write one or two sentences, for somebody who knows the robot and not the code:
+
+```xml
+<Change title="Skip old poses" uids="9001,20">A pose that is 200 ms old pulls the robot back.</Change>
+```
+
+- `icon` copies the icon of a VI of the project or of LabVIEW, by name or path. Use it when the new subVI is a variant of that one or belongs to its family. Without it the icon is the name. Either way a dashed orange edge says that the VI is not there yet.
+- At most seven `In` and seven `Out`, `error in` and `error out` not counted.
+- Look at both pictures first, and move what overlaps with `near`, `below` or `push`. Red boxes are around what goes or changes, green ones around what is new or different.
+- Show the page: with a tool that renders HTML in the chat when you have one (`html_render`), else link it and put both pictures in your answer, before above after. Say which subVIs do not exist yet.
+- Do not write the change into the VI until the user says so. Then make each placeholder a real VI and a `Call`, and use `lv write`.
 
 ## Compare and merge
 

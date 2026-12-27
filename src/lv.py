@@ -21,6 +21,9 @@
                                                          that holds these objects: a structure, a frame (shown even
                                                          when hidden), a node. --mark draws a red box around objects by hand,
                                                          --changed shows and marks what is new since the last commit
+  lv mock  X.xml [X.vi] [-o FILE.png]                    picture of code that is not there yet. With a VI that exists, two
+                                                         pictures of the same piece, before and after, and a page
+                                                         with a switch between them. The VI is only read
   lv layout X.vi ["OP ..." ...] [-o FILE.png]            where each object and wire is, what overlaps and what lies
                                                          outside its structure; or change it:
                                                          "space X,Y DX,DY"   Ctrl+drag, negative closes a gap
@@ -257,6 +260,22 @@ def cmd_see(paths, opt):
     print(to)
 
 
+def cmd_mock(args, opt):
+    import lvmock
+    if len(args) > 2:
+        raise Usage("wrong number of files")
+    x = win(args[0])
+    vi = win(args[1]) if len(args) == 2 else x.with_suffix(".vi")
+    to = win(opt["-o"]) if "-o" in opt else CACHE / "mock" / f"{vi.stem}.png"
+    made = lvmock.mock(Compact(x.read_text(encoding="utf8")), vi, to)
+    for note in made.notes:
+        print("note:", note)
+    if made.before:
+        print(f"before: {made.before}\nafter:  {made.after}\npage:   {made.page}")
+    else:
+        print(made.after)
+
+
 def cmd_refresh(paths, opt):
     import lvsession
     from lvsession import Session
@@ -415,6 +434,7 @@ COMMANDS = {
     "check": Command(cmd_check),
     "run": Command(cmd_run, ("--seconds", "--probe", "--png", "--data")),
     "see": Command(cmd_see, ("-o", "--under", "--mark", "--since"), ("--diagram", "--changed")),
+    "mock": Command(cmd_mock, ("-o",)),
     "layout": Command(cmd_layout, ("-o",)),
     "refresh": Command(cmd_refresh, (), ("--discard", "--cache"), 0),
     "quit": Command(cmd_quit, least=0),
