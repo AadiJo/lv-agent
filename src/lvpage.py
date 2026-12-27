@@ -7,6 +7,7 @@ from typing import NamedTuple
 
 
 MARK = "made by lv mock"                                      # in each file of a proposal: these may be replaced
+HEAD = f'<!doctype html>\n<html lang="en"><meta charset="utf-8"><meta name="generator" content="{MARK}">'
 
 
 class Change(NamedTuple):
@@ -64,8 +65,7 @@ def page(title: str, before: Path, after: Path, size: tuple[int, int], changes: 
     data = lambda png: f"data:image/png;base64,{base64.b64encode(png).decode()}"
     # small enough to read the icons still, else it scrolls
     stage = f'<div class="stage after" role="img" aria-label="The proposal" style="min-width:{w * 0.6:.0f}px;aspect-ratio:{w}/{h}"></div>'
-    return f"""<!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="generator" content="{MARK}"><meta name="viewport" content="width=device-width,initial-scale=1">
+    return f"""{HEAD}<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{html.escape(title)}</title>
 <style>{STYLE}:root{{--before:url({data(before.read_bytes())});--after:url({data(after.read_bytes())})}}</style>
 <div class="bar"><h1>{html.escape(title)}</h1><div class="switch"><button aria-pressed="false">Before</button><button aria-pressed="true">After</button></div></div>

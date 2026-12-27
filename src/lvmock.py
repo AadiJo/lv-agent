@@ -255,8 +255,13 @@ def _check(to: Path, vi: Path) -> None:
     if to.suffix.lower() != ".png":
         raise Fail(f"{to.name}: the picture is a .png")
     for f in (to, *_companions(to)) if vi.exists() else (to,):
-        if f.exists() and not (f.is_file() and lvpage.MARK.encode() in f.read_bytes()[:4096]):
+        if f.exists() and not (f.is_file() and _made_here(f.read_bytes()[:4096])):
             raise Fail(f"{f} is there and not from lv mock. Give the picture another name with -o. Its page and the picture of before go beside it")
+
+
+def _made_here(start: bytes) -> bool:
+    """Whether a file that starts like this is a page or a picture of ours. Its words may well speak of lv mock."""
+    return start.startswith(lvpage.HEAD.encode()) or start.startswith(b"\x89PNG") and b"tEXtSoftware\0" + lvpage.MARK.encode() in start
 
 
 def _save(im: "Image.Image", to: Path) -> None:
@@ -293,8 +298,12 @@ def _ready(text: Compact, vi: Path, trial: Path) -> Iterator[Ready]:
         raise Fail("a <Change> needs a title and the uids of what it changes")
     for e in root.findall("Change"):
         root.remove(e)
-    ours = _numbered(root, vi)
+    ours = _numbered(root, vi, set(re.findall(r"\d+", text)))
     reasons = [r._replace(uids=[ours.get(u, u) for u in r.uids]) for r in reasons]
+    icons: dict[str, str] = {}                                # name -> the VI whose icon it takes
+    for e in root.iter("Placeholder"):
+        if (icon := e.get("icon")) and icon != icons.setdefault(e.get("_name", ""), icon):
+            raise Fail(f"placeholder {e.get('_name')} is there twice with different icons")
     made: dict[str, Path] = {}
     panes: dict[str, dict[tuple[str, str], str]] = {}         # name -> its terminals
     stands = []
@@ -310,12 +319,12 @@ def _ready(text: Compact, vi: Path, trial: Path) -> Iterator[Ready]:
                 if name not in made:
                     file = unused(vi, f"new{len(made) + 1}")
                     made[name] = file
-                    icon = Path(tmp, f"{len(made)}.png")
-                    model = lvproject.named(e.attrib["icon"], vi.parent) if e.get("icon") else None
-                    _dashed(_icon_of(model) if model else _name_tag(name)).save(icon)
-                    stands.append(lvpage.Stand(name, icon.read_bytes(), model and model.name))
+                    look = Path(tmp, f"{len(made)}.png")
+                    model = lvproject.named(icons[name], vi.parent) if name in icons else None
+                    _dashed(_icon_of(model) if model else _name_tag(name)).save(look)
+                    stands.append(lvpage.Stand(name, look.read_bytes(), model and model.name))
                     try:
-                        lvfile.compose(lvtext.from_compact(_empty(name, file, e, types), file), file, icon=icon)
+                        lvfile.compose(lvtext.from_compact(_empty(name, file, e, types), file), file, icon=look)
                     except Fail as why:
                         raise Fail(f"placeholder {name}: {why}") from None
                 _call(e, made[name])
@@ -326,15 +335,17 @@ def _ready(text: Compact, vi: Path, trial: Path) -> Iterator[Ready]:
             drop(f)
 
 
-def _numbered(root: ET.Element, vi: Path) -> dict[str, str]:
+def _numbered(root: ET.Element, vi: Path, written: set[str]) -> dict[str, str]:
     """Give each new comment, and each element whose uid is a name, a number that neither the text nor the VI has: lv
-    write would pick one itself, and it could be that of a comment that goes. Returns {uid in the text: the new one}."""
+    write would pick one itself, and it could be that of a comment that goes. None is one of the numbers `written` anywhere in the text: a wire from an object
+    that is not there must not find one. Returns {uid in the text: the new one}."""
     old = lvmerge.Doc(lvfile.read(vi)).el if vi.exists() else {}
     comments = {u for u, e in old.items() if e.tag == "FreeLabel"}
     code = {u for e in root.iter() if e.tag != "FreeLabel" and (u := e.get("uid"))}
     # LabVIEW numbers on from the last one: some way past that, no message can mean both
-    free = itertools.count(max((int(u) for u in {*old, *code, *(e.get("uid", "") for e in root.iter())} if NUMBER.fullmatch(u)), default=0) + 5000)
-    ours = {u: str(next(free)) for u in sorted(code) if not NUMBER.fullmatch(u)}
+    top = max((int(u) for u in {*old, *code} if NUMBER.fullmatch(u)), default=0)
+    free = (n for n in map(str, itertools.count(top + 5000)) if n not in written)
+    ours = {u: next(free) for u in sorted(code) if not NUMBER.fullmatch(u)}
     lvmerge.rename(root, [], ours)
     for e in root.iter():
         for k in ("in", "near", "below", "about"):            # these are of the short form, which rename does not know
@@ -346,7 +357,7 @@ def _numbered(root: ET.Element, vi: Path) -> dict[str, str]:
         if (u := e.get("uid")) in comments:
             comments.remove(u)                                # a second one with this uid is new
             continue
-        e.set("uid", n := str(next(free)))
+        e.set("uid", n := next(free))
         if u and u not in named:
             ours.setdefault(u, n)
     return ours
