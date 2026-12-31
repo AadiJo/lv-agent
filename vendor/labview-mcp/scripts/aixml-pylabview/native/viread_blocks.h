@@ -392,7 +392,10 @@ static void print_settings(Node *sec, Rd *r) {
     }
     n = node(sec, "Options2");
     for (int i = 0; i < 13; i++) attri(n, second[i], r32(r));
-    if (r->pos != r->len) bail("bytes after the print settings");
+    if (r->pos == r->len) return;
+    if (r->len - r->pos > 24) longjmp(raw_jmp, 1); /* LabVIEW on Linux writes 32 more, which pylabview does not read */
+    if (r->len - r->pos != 24) bail("bytes after the print settings");
+    textnode(sec, "Field90", hexs(rd(r, 24), 24, 0));
 }
 /* A PNG or MNG: the file up to its IEND, checksum included, and the bytes after it. */
 static void picture(Node *sec, Rd *r, Str name) {

@@ -27,9 +27,9 @@ class Icon(bytes):
 
 @functools.lru_cache(None)
 def _dll():
-    """The DLL, or None where Windows refuses to load it."""
+    """The DLL, or None where the system refuses to load it. On Linux it is there once native/build.sh has built it."""
     try:
-        dll = ctypes.PyDLL(os.path.join(os.path.dirname(os.path.abspath(__file__)), "native", "viread.dll"))
+        dll = ctypes.PyDLL(os.path.join(os.path.dirname(os.path.abspath(__file__)), "native", "viread.dll" if os.name == "nt" else "viread.so"))
     except OSError:
         return None
     dll.viread.argtypes = [ctypes.c_char_p, ctypes.c_uint32, ctypes.c_char_p, ctypes.POINTER(ctypes.c_size_t)]
@@ -99,4 +99,4 @@ def consts(heap):
 def why():
     """Why the last read() gave None."""
     dll = _dll()
-    return dll.viread_reason().decode("latin-1") if dll else "Windows does not load viread.dll"
+    return dll.viread_reason().decode("latin-1") if dll else "the system does not load native/viread"

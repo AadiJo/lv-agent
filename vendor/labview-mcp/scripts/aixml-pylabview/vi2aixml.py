@@ -633,6 +633,9 @@ def _decode_value(tree, hexstr):
             comps.append(lvheap.value_text(b[i + 1:i + 1 + n]))
             i += 1 + n
         if kind == 0 and comps:
+            # lv-agent patch: an absolute path of Linux or macOS. A drive is one letter
+            if len(comps[0]) != 1 and not comps[0].startswith("<"):
+                return escape_value("/" + "/".join(comps))
             return escape_value(comps[0] + ":\\" + "\\".join(comps[1:]))
         # a relative path's EMPTY component is one level up, which NI writes `..`
         # (`..\\support\\sample.wav`, Excel - Macro.vi)

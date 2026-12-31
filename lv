@@ -8,9 +8,10 @@ case $me in
     */*) here=$PWD/${me%/*} ;;
     *) here=$PWD ;;
 esac
-# Neither Windows nor WSL, which starts Windows programs: no LabVIEW to talk to and no use for the bundled Python. The
-# commands that only read files run on this system's own Python, 3.12 or newer with Pillow.
+# Neither Windows nor WSL, which starts Windows programs: no use for the bundled Python. lv runs on this system's own,
+# 3.12 or newer with Pillow, and keeps its files where such files go here.
 if [ "$OS" != Windows_NT ] && [ -z "$WSL_DISTRO_NAME" ] && [ ! -e /proc/sys/fs/binfmt_misc/WSLInterop ]; then
+    export LOCALAPPDATA="${LOCALAPPDATA:-${XDG_CACHE_HOME:-$HOME/.cache}}"
     PYTHONPATH=$here/vendor/labview-mcp/tools/pylabview/runtime/app${PYTHONPATH:+:$PYTHONPATH} exec python3 "$here/lvstart.py" "$@"
 fi
 # lv.exe hands the command to the Python that waits with lv loaded, or runs it itself (see src/lv.c).

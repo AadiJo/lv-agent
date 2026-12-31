@@ -187,7 +187,7 @@ out.append(f"#define GENERIC_DOC {cstr(doc(LVblock.Block))}")
 # --- link objects ----------------------------------------------------------------
 HANDLERS = {
     "AX": "AXDT AXVT", "BSVR": "BSVR", "HEAPAPI": "DDPI DyOM FPPI PNOM TCPI", "DNHEAP": "DNDA", "DNVI": "DNVA", "H2CC": "H2CC",
-    "V2CC": "V2CC", "OFFGI": "HXCI XCXI XNXI", "IUVI": "IUVI", "NEXF": "NEXF", "NSCR": "NSCR", "HEAPVI": "PUPV SVVI TDCC",
+    "V2CC": "V2CC", "OFFGI": "HXCI XCXI XNXI", "IUVI": "IUVI", "NEXF": "NEXF DSEF", "NSCR": "NSCR", "HEAPVI": "PUPV SVVI TDCC",
     "RCFL": "RCFL", "TYPED": "VICC VIPV", "BASIC": "VILB", "VIAPI": "VIPI", "VIVI": "VIVI", "GI": "VIXC VIXN",
     "RAISES": "HpVL HpVr VIVl VIVr", "DSDS": "DSDS", "OFFSET": "DSSV",  # lv-agent patch: the links of LIds
 }

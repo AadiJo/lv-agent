@@ -49,6 +49,11 @@ Changes in `scripts/aixml-pylabview/`, each marked `lv-agent patch`:
 29. `lvpack.py` and `native/heapenc.dll` are new. They write the same file as `pylabview -c`, straight from the trees, and leave
     a VI with anything that they do not know to pylabview. `lvheap.rebuild` and `aixml2vi.build` ask them first.
     `native/build.ps1` builds this DLL too. `python.exe lvpack.py --tables` writes `lvpack_tables.py` from pylabview's enums.
+30. Linux: `resolve.py` finds LabVIEW and its add-ons under `/usr/local/natinst`. `native/build.sh` builds `viread.so` and
+    `heapenc.so` from the same sources, and `viread.py` and `lvpack.py` load them there.
+31. An absolute path of Linux, `/home/x`, is composed and read as one, on every system. Before it lost its `/`.
+32. `viread` keeps the print settings that LabVIEW on Linux writes, 32 bytes longer, as a raw section, as pylabview does, and reads
+    the `DSEF` links to external functions.
 
 The changes to pylabview, 18, 20 and 26, are entries in `tools/pylabview/patches/patches.json`, which `provision.ps1` applies when it
 builds the runtime again. `bench/patches.py` checks that the runtime here has those patches and nothing else.

@@ -26,6 +26,8 @@ VENDOR = ROOT / "vendor" / "labview-mcp"
 ENGINE = VENDOR / "scripts" / "aixml-pylabview"
 CACHE = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "lv-agent"
 
+ANSI = "mbcs" if sys.platform == "win32" else "cp1252"     # how LabVIEW writes text; elsewhere the engine writes what it would on Windows
+
 sys.path[:0] = [str(ENGINE), str(VENDOR / "scripts")]
 os.environ.setdefault("LABVIEWMCP_TARGET_BITNESS", "64")
 os.environ.setdefault("LABVIEWMCP_CACHE_DIR", str(CACHE))

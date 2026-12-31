@@ -12,8 +12,12 @@ import sys
 from _frozen_importlib_external import ExtensionFileLoader, SourceFileLoader, spec_from_file_location
 from _thread import RLock, allocate_lock
 from io import FileIO
-from nt import stat  # not os.stat: lvkept puts another in its place
 from types import ModuleType
+
+try:    # not os.stat: lvkept puts another in its place
+    from nt import stat     # pyright: ignore
+except ImportError:
+    from posix import stat  # pyright: ignore
 
 # These run at their first use and not where they are imported, most commands do without most of them. Not for a module
 # that does something to others when it is loaded.

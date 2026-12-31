@@ -12,7 +12,13 @@
 
 typedef struct _object PyObject;
 typedef intptr_t Py_ssize_t;
+#ifdef _WIN32
 #define API __declspec(dllimport) extern
+#define EXPORT __declspec(dllexport)
+#else /* the running Python has them */
+#define API extern
+#define EXPORT __attribute__((visibility("default")))
+#endif
 API void Py_IncRef(PyObject *);
 API void Py_DecRef(PyObject *);
 API PyObject *PyObject_GetAttr(PyObject *, PyObject *);
@@ -395,7 +401,7 @@ static int node(Out *o, const Node *up, PyObject *elem, int depth) {
 
 /* tables = (system, field, lists, classes, attribs), helpers = (text, strings, fill).
  * The bytes start with their own 4-byte length, as a heap block does. */
-__declspec(dllexport) PyObject *encode(PyObject *root, PyObject *tables, PyObject *helpers) {
+EXPORT PyObject *encode(PyObject *root, PyObject *tables, PyObject *helpers) {
     Out o = {0};
     PyObject *made = NULL;
     if (!s_tag) {

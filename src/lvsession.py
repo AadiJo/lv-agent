@@ -1,4 +1,4 @@
-"""The LabVIEW that the commands drive, over ActiveX. One Session per command; everything here is a question to it or an
+"""The LabVIEW that the commands drive, over ActiveX, or on Linux over what lvlinux puts in its place. One Session per command; everything here is a question to it or an
 order, in terms of VI files: where is each object, why is this VI broken, take this file from disk again.
 
 ActiveX references stay in this module. They live on the thread that made them, and LabVIEW keeps a VI file open for as
@@ -240,7 +240,7 @@ def hold() -> None:
     Commands do not go through here: each talks to LabVIEW itself. The projects that they open are held here too. When
     the user has opened a window in it by then, it stays open and is theirs."""
     with HOLDER.open("a+") as held, (CACHE / "lock").open("a+") as turn:
-        app: Any = _connect()
+        app: Any = _connect() if sys.platform == "win32" else None    # on Linux LabVIEW stays open by itself, and its bridge keeps the projects
         for left in range(10, -1, -1):  # _held() has it for a moment
             if _lock(held):
                 break
@@ -250,13 +250,15 @@ def hold() -> None:
         projects = []
         while ours := started():
             if PROJECTS.exists():
-                projects = [p for p in app.AllProjects or () if os.path.exists(p.Path)]  # not those of a deleted worktree
+                if app:
+                    projects = [p for p in app.AllProjects or () if os.path.exists(p.Path)]  # not those of a deleted worktree
                 PROJECTS.unlink(missing_ok=True)
             if time.time() - STARTED.stat().st_mtime > KEPT and _lock(turn):
                 if time.time() - STARTED.stat().st_mtime > KEPT:  # no command came in between
                     projects.clear()
-                    del app
-                    _disconnect()
+                    if app:
+                        del app
+                        _disconnect()
                     _quitting(ours)
                     return
                 _unlock(turn)
@@ -306,15 +308,29 @@ def _disconnect():
     pythoncom.CoUninitialize()
 
 
+if sys.platform == "linux":
+    import lvlinux
+    _labview_pids, _times, _kill, _lock, _unlock = lvlinux.labview_pids, lvlinux.times, lvlinux.kill, lvlinux.lock, lvlinux.unlock  # noqa: F811
+    _start_holder, _connect, _disconnect = lvlinux.start_holder, lvlinux.connect, lvlinux.disconnect  # noqa: F811
+
+    def _windows(pids):
+        """None: it runs without a screen, where LabVIEW answers each dialog by itself."""
+        return []
+
+    def _quitting(ours) -> None:
+        """Nobody but lv uses this LabVIEW, and it has nothing to save."""
+        _kill(ours & _labview_pids())
+
+
 class Session:
     """One LabVIEW over ActiveX, on its own thread so that a hang has a deadline. It starts in the background as
     soon as the object exists. When the block ends it stays open for the next command, without a window: see hold().
     A LabVIEW that lv did not start is never killed. Commands that run at the same time take turns."""
 
     def __enter__(self) -> "Session":
-        if sys.platform != "win32":
-            raise Fail("this needs LabVIEW, and lv reaches LabVIEW only on Windows. Here lv can read, find, grep and diff, and write with --no-check")
-        CACHE.mkdir(parents=True, exist_ok=True)
+        if sys.platform not in ("win32", "linux"):
+            raise Fail("this needs LabVIEW, and lv reaches LabVIEW only on Windows and Linux. Here lv can read, find, grep and diff, and write with --no-check")
+        CACHE.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.lock = (CACHE / "lock").open("a+")
         for left in range(1200, -1, -1):
             if _lock(self.lock):
@@ -339,7 +355,7 @@ class Session:
     def _loop(self):
         app = err = None
         up = threading.Event()
-        if not self.before:
+        if not self.before and sys.platform == "win32":
             threading.Thread(target=_off_taskbar, args=(self.before, up), daemon=True).start()
         try:
             app = _connect()
@@ -468,6 +484,8 @@ class Session:
     def clear_cache(self) -> None:
         """Empty LabVIEW's compiled object cache."""
         self._call(lambda app: (app._FlagAsMethod("ClearUserAndLVAddonsCompiledObjectCache"), app.ClearUserAndLVAddonsCompiledObjectCache()) and None)
+        if sys.platform == "linux":     # that ended this LabVIEW, so nothing is in memory
+            self.before = set()
 
     def layout(self, vi: Path, scene: lvlayout.Scene | None = None) -> tuple[lvlayout.Scene, lvdiagram.Geometry]:
         """What is on the diagram, and where LabVIEW draws each object and wire of it."""
@@ -713,6 +731,8 @@ def _ask(app, helper, inputs, *outputs):
 
 def _shown(ref):
     """The handles of the VI's windows that are on the screen: panel, diagram."""
+    if sys.platform != "win32":     # there is no window
+        return []
     import ctypes
     with contextlib.suppress(Exception):  # a VI without a window has no handles to give
         return [h for h in (ref._FPWinOSWindow, ref._BDWinOSWindow) if h and ctypes.windll.user32.IsWindowVisible(ctypes.c_void_p(h))]
@@ -724,6 +744,9 @@ def _windows_kept(place, ref, vi, window, scroll):
     """While LabVIEW reloads a VI: put its panel and diagram windows back at the place, size and scroll position the
     user gave them, when the reload took other ones from the file. `window` and `scroll` are the helpers that read and
     set where the diagram is scrolled to."""
+    if sys.platform != "win32":     # there is no window
+        yield
+        return
     import ctypes
     from ctypes import wintypes
     user = ctypes.windll.user32
@@ -798,7 +821,7 @@ def _open(app, vi):
 
 def _variants(x):
     """A list as an array of variants at every level, which is how LabVIEW takes a cluster."""
-    if not isinstance(x, list):
+    if not isinstance(x, list) or sys.platform != "win32":
         return x
     import pythoncom
     from win32com.client import VARIANT
@@ -807,7 +830,10 @@ def _variants(x):
 
 def _set(v, k, x):
     """Set a control and look whether it took the value: LabVIEW drops one of the wrong shape, often without an error."""
-    from pythoncom import com_error
+    if sys.platform == "win32":
+        from pythoncom import com_error
+    else:
+        from lvlinux import com_error
     for form in (lambda y: y, _variants):
         try:
             v.SetControlValue(k, form(x))

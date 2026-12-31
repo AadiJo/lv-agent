@@ -62,6 +62,9 @@ INDEXED_EXT = VI_EXT + OWNER_EXT + (".llb",)
 XCTL_VI_TYPES = ("VI", "Method VI", "Property VI", "Ability VI")
 
 
+LINUX_ROOT = "/usr/local/natinst"
+
+
 def labview_root():
     env = os.environ.get("LABVIEW_ROOT")
     if env and os.path.isdir(env):
@@ -70,6 +73,10 @@ def labview_root():
         for d in sorted(glob.glob(os.path.join(base, "LabVIEW 20*")), reverse=True):
             if os.path.exists(os.path.join(d, "LabVIEW.exe")):
                 return d
+    # lv-agent patch: where NI's packages for Linux put it
+    for d in sorted(glob.glob(os.path.join(LINUX_ROOT, "LabVIEW-20*-64")), reverse=True):
+        if os.path.exists(os.path.join(d, "labview")):
+            return d
     return None
 
 
@@ -80,8 +87,11 @@ def default_addons_root():
         base = os.environ.get(var)
         if base and os.path.isdir(os.path.join(base, "NI", "LVAddons")):
             return os.path.join(base, "NI", "LVAddons")
-    fallback = r"C:\Program Files\NI\LVAddons"
-    return fallback if os.path.isdir(fallback) else None
+    # lv-agent patch: the second one is LabVIEW's on Linux
+    for fallback in (r"C:\Program Files\NI\LVAddons", LINUX_ROOT + "/share/lvaddons"):
+        if os.path.isdir(fallback):
+            return fallback
+    return None
 
 
 _LV_IDENTITY = {}
@@ -125,6 +135,12 @@ def labview_identity(lv_root):
             version = (ms >> 16, ms & 0xFFFF)
     except OSError:
         pass
+    # lv-agent patch: on Linux the run-time library beside it has the version in its name, liblvrt.so.26.3.1
+    if m := re.match(r"LabVIEW-20(\d\d)-(32|64)$", os.path.basename(os.path.normpath(lv_root))):
+        bits = int(m[2])
+        libs = glob.glob("/usr/local/lib64/%s/liblvrt.so.*" % m[0])
+        found = [(int(v[1]), int(v[2])) for f in libs if (v := re.search(r"\.so\.(\d+)\.(\d+)", f))]
+        version = max(found, default=(int(m[1]), 99))
     if version is None:
         m = re.search(r"LabVIEW (20)?(\d\d)\b", os.path.basename(os.path.normpath(lv_root)))
         if m:

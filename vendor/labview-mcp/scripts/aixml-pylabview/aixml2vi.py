@@ -2882,7 +2882,9 @@ def _const_value(tree, value):
             # LabVIEW's empty path, as NI's own constants carry it: type 0, no components
             body = struct.pack(">HH", 0, 0)
         else:
-            absolute = len(v) > 1 and v[1] == ":"
+            # lv-agent patch: an absolute path of Linux and macOS starts with / and has no drive. Read so on Windows
+            # too, where somebody may edit a VI that was made there
+            absolute = len(v) > 1 and v[1] == ":" or v.startswith("/")
             comps = [c for c in v.replace("/", "\\").split("\\") if c]
             if absolute:
                 # the drive is stored WITHOUT its colon - LabVIEW adds it back: `C:` as written

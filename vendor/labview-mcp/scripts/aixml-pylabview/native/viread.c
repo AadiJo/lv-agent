@@ -13,6 +13,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
+#ifdef _WIN32
+#define EXPORT __declspec(dllexport)
+#else
+#define EXPORT __attribute__((visibility("default")))
+#define __mingw_vsnprintf vsnprintf
+#define __mingw_sprintf sprintf
+#endif
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -491,7 +498,7 @@ static void decode(const u8 *data, u32 len) {
 
 /* Decode a VI. `name` is its file name without the extension, utf-8. Gives the records of the bundle (see file_begin),
  * which viread_free frees, or 0 with the reason in viread_reason(). */
-__declspec(dllexport) const char *viread(const u8 *data, u32 len, const char *name, size_t *size) {
+EXPORT const char *viread(const u8 *data, u32 len, const char *name, size_t *size) {
     const char *got = 0;
     out = (Buf){0};
     chunks = 0;
@@ -506,8 +513,8 @@ __declspec(dllexport) const char *viread(const u8 *data, u32 len, const char *na
     for (Chunk *c = chunks, *next; c; c = next) next = c->next, free(c);
     return got;
 }
-__declspec(dllexport) void viread_free(char *p) { free(p); }
-__declspec(dllexport) const char *viread_reason(void) { return reason; }
+EXPORT void viread_free(char *p) { free(p); }
+EXPORT const char *viread_reason(void) { return reason; }
 
 /* ---- constants in a diagram heap ---- */
 
@@ -523,7 +530,7 @@ typedef struct {
  * place of its ConstValue item, so a caller can put a new value there without decoding the heap. Walks the items by the
  * rules of heap() and builds nothing. Gives an array of Const, which viread_free frees, or 0 with the reason in
  * viread_reason(). */
-__declspec(dllexport) const char *viread_consts(const u8 *data, u32 len, size_t *size) {
+EXPORT const char *viread_consts(const u8 *data, u32 len, size_t *size) {
     typedef struct { const ClassInfo *owner; int is_const; Const c; } Open;
     static Open stack[MAX_DEPTH];
     const ClassInfo *const_class = 0;

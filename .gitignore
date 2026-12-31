@@ -1,2 +1,3 @@
 __pycache__/
 *.pyc
+vendor/labview-mcp/scripts/aixml-pylabview/native/*.so

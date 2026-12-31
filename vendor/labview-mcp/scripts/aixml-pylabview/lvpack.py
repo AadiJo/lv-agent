@@ -517,7 +517,10 @@ _COMPLEX = {0x0C: ">f", 0x1C: ">f", 0x0D: ">d", 0x1D: ">d"}
 @functools.lru_cache(maxsize=None)
 def native():
     """The encoder of native/heapenc.c. PyDLL, because the C code works on Python objects."""
-    encode = ctypes.PyDLL(os.path.join(HERE, "native", "heapenc.dll")).encode
+    try:
+        encode = ctypes.PyDLL(os.path.join(HERE, "native", "heapenc.dll" if os.name == "nt" else "heapenc.so")).encode
+    except OSError as e:    # not built on this computer, see native/build.sh
+        raise Unknown(str(e)) from None
     encode.restype = ctypes.py_object
     encode.argtypes = [ctypes.py_object] * 3
     return encode

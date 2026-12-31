@@ -124,7 +124,7 @@ def files_in(folder: Path, *kinds: str) -> list[Path]:
 def callers(vi: Path) -> list[Path]:
     """VIs of the project that name this one in their link table. A name has its length before it there: without that,
     Next.vi would be a caller of t.vi."""
-    name = vi.name.encode("mbcs", "replace")
+    name = vi.name.encode(lvfile.ANSI, "replace")
     name = bytes([len(name)]) + name
     return [f for f in files_in(root(vi.parent), ".vi") if f != vi and name in f.read_bytes()]
 

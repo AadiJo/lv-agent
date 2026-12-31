@@ -51,7 +51,7 @@ def run(vi: Path, inputs: list[str], probes: list[str], seconds: float, png: Pat
                 drop(target)
                 drop(tap)
         # read before the session ends: the next lv command that probes writes the same file
-        seen = re.findall(r"^@@(\d+) (\d+)\r?\n(.*?)(?=^@@\d+ \d+\r?$|\Z)", log.read_text(encoding="mbcs", newline="") if probes and log.exists() else "", re.S | re.M)
+        seen = re.findall(r"^@@(\d+) (\d+)\r?\n(.*?)(?=^@@\d+ \d+\r?$|\Z)", log.read_text(encoding=lvfile.ANSI, newline="") if probes and log.exists() else "", re.S | re.M)
     for n, p in enumerate(probes):
         got[f"probe {p}"] = [lvsession.value(x) for i, _, x in seen if int(i) == n]
     return end, got

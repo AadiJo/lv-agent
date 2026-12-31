@@ -79,6 +79,27 @@ The tool `lv` takes the arguments of the command as a list, and `cwd` for relati
 manual, and it tells the agent to use the tool when it is there. This server is not one of the older LabVIEW tools of
 step 2.
 
+## On Linux
+
+Tested on Ubuntu 26.04 with LabVIEW 2026 Q3 Community. LabVIEW has to be installed and activated already: start it once by
+hand. Then:
+
+```sh
+./setup.sh            # says what is missing, changes nothing
+./setup.sh --install  # builds the two C libraries, links the skill for Claude Code and Codex, runs a self-test
+```
+
+- `lv` starts a LabVIEW of its own with `--headless`: it has no window, needs no screen, and quits 10 minutes after the last
+  command. A VI of lv's runs in it, takes orders on a port of this computer only, and wants a token that only your user can read.
+- A LabVIEW that the user has open is another process that `lv` cannot reach. So `lv` does not see unsaved changes there, and
+  an edit shows only after the user opens the VI again. Ask the user to save and close a VI before you write it.
+- NI's FRC add-ons go to `/usr/local/natinst/share/lvaddons`, from the release for Linux of
+  https://github.com/ni/wpilib-labview. LabVIEW finds their libraries only when the system's loader does: put the
+  `1/resource` folder of `wpilib`, `REVlib` and `CTRELib` in a file in `/etc/ld.so.conf.d` and run `ldconfig`.
+- The MCP server is `<clone>/lv mcp`.
+
+A VI made on one system can be read, edited and run on the other. Both need the same version of the FRC add-ons.
+
 ## Agents in WSL
 
 The setup links the skill for Claude Code and Codex on Windows. In WSL, link the Windows clone once more:
